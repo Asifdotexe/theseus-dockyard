@@ -1,0 +1,35 @@
+# Cross-platform task runner for theseus-dockyard
+set windows-shell := ["powershell.exe", "-NoLogo", "-Command"]
+
+# List available recipes
+default:
+    @just --list
+
+# Install Python deps via uv and build the Rust engine in release mode
+setup:
+    uv sync
+    cargo build --release --manifest-path engine/Cargo.toml
+
+# Run Rust and Python test suites
+test:
+    cargo test --manifest-path engine/Cargo.toml
+    uv run pytest
+
+# Verify toolchain, binaries, DuckDB, and GitHub API connectivity
+doctor:
+    uv run python scripts/doctor.py
+
+# Format and lint Python and Rust code
+lint:
+    uv run ruff check scripts tests
+    uv run ruff format --check scripts tests
+    cargo fmt --manifest-path engine/Cargo.toml -- --check
+    cargo clippy --manifest-path engine/Cargo.toml --all-targets -- -D warnings
+
+# Auto-format Python and Rust code
+fmt:
+    uv run ruff format scripts tests
+    cargo fmt --manifest-path engine/Cargo.toml
+
+# Run all linters and tests
+check: lint test

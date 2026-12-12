@@ -219,3 +219,11 @@ __marimo__/
 .streamlit/secrets.toml
 yoink_planning_document.docx
 yoink_output_test.md
+
+# Theseus Dockyard ephemeral & analytical storage
+scratch/
+warehouse/
+*.parquet
+*.db
+*.json.zst
+engine/target/
