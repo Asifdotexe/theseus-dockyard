@@ -1,6 +1,8 @@
 mod classify;
+mod license;
+mod telemetry;
 
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use classify::{FileCategory, classify_file};
 use log::{error, info};
 use rayon::prelude::*;
@@ -14,6 +16,12 @@ use std::time::Instant;
 
 use chrono::{TimeZone, Utc};
 use git2::{BlameOptions, DiffFindOptions, DiffOptions, ObjectType, Oid, Repository, Tree};
+
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+enum Granularity {
+    Monthly,
+    Quarterly,
+}
 
 /// Command-line arguments passed from the orchestrator or CLI.
 #[derive(Parser, Debug)]
@@ -31,6 +39,18 @@ struct Args {
     /// Optional explicit path to save fossil discovery records (Genesis and Survivor)
     #[arg(long)]
     fossils: Option<PathBuf>,
+    /// Optional explicit path to write per-snapshot commit/churn activity telemetry JSONL
+    #[arg(long)]
+    activity_output: Option<PathBuf>,
+    /// Snapshot sampling granularity: "monthly" (default) or "quarterly"
+    #[arg(long, value_enum, default_value_t = Granularity::Monthly)]
+    granularity: Granularity,
+    /// Optional SPDX license identifier (e.g. "MIT", "GPL-3.0") overriding auto-detection
+    #[arg(long)]
+    license: Option<String>,
+    /// Include raw fossil code snippets even if the repository license is non-permissive or unknown
+    #[arg(long, default_value_t = false)]
+    include_fossil_content: bool,
     /// Reprocess flag: "all", "last", or "YYYY-MM"
     #[arg(long)]
     reprocess: Option<String>,
@@ -51,6 +71,7 @@ struct CompositionBucket {
 struct SnapshotData {
     snapshot_date: String,
     commit_hash: String,
+    commit_timestamp: i64,
     buckets: Vec<CompositionBucket>,
 }
 
@@ -67,6 +88,8 @@ struct Fossil {
     timestamp: i64,
     file: String,
     content: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    content_notice: Option<String>,
     year: String,
     commit: String,
     view_commit: String,
@@ -101,27 +124,29 @@ fn short_hash(oid: Oid) -> String {
     full[..full.len().min(7)].to_string()
 }
 
-fn get_snapshot_periods(repo_path: &Path) -> Result<Vec<(String, Oid)>, git2::Error> {
+fn get_snapshot_periods(
+    repo_path: &Path,
+    granularity: Granularity,
+) -> Result<Vec<(String, Oid, i64)>, git2::Error> {
     let repo = Repository::open(repo_path)?;
     let mut revwalk = repo.revwalk()?;
     revwalk.push_head()?;
     revwalk.set_sorting(git2::Sort::TIME | git2::Sort::REVERSE)?;
 
-    let mut periods: HashMap<String, Oid> = HashMap::new();
+    let mut periods: HashMap<String, (Oid, i64)> = HashMap::new();
     for oid in revwalk {
         let oid = oid?;
         let secs = repo.find_commit(oid)?.committer().when().seconds();
         if let Some(dt) = Utc.timestamp_opt(secs, 0).single() {
-            periods.insert(dt.format("%Y-%m").to_string(), oid);
+            periods.insert(dt.format("%Y-%m").to_string(), (oid, secs));
         }
     }
 
     let quarterly = ["03", "06", "09", "12"];
-    let mut filtered: Vec<(String, Oid)> = periods
+    let mut filtered: Vec<(String, Oid, i64)> = periods
         .into_iter()
-        .filter(|(p, _)| {
-            p[..4].parse::<i32>().unwrap_or(0) >= 2025 || quarterly.contains(&&p[5..7])
-        })
+        .filter(|(p, _)| granularity == Granularity::Monthly || quarterly.contains(&&p[5..7]))
+        .map(|(p, (oid, secs))| (p, oid, secs))
         .collect();
     filtered.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(filtered)
@@ -314,6 +339,7 @@ fn find_genesis_fossil(repo: &Repository) -> Result<Fossil, git2::Error> {
                     timestamp: author_time,
                     file: file_path,
                     content: line.trim().to_string(),
+                    content_notice: None,
                     year: format_year(author_time),
                     commit: short_hash(root_oid),
                     view_commit: root_oid.to_string(),
@@ -351,7 +377,7 @@ fn get_default_branch_name(repo: &Repository) -> String {
     "main".to_string()
 }
 
-fn resolve_fossils_path(output_path: &Path, explicit: Option<&Path>) -> PathBuf {
+fn resolve_sidecar_path(output_path: &Path, explicit: Option<&Path>, suffix: &str) -> PathBuf {
     if let Some(path) = explicit {
         return path.to_path_buf();
     }
@@ -359,21 +385,47 @@ fn resolve_fossils_path(output_path: &Path, explicit: Option<&Path>) -> PathBuf 
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("history.jsonl");
-    let fossil_name = if name.ends_with("_history.jsonl") {
-        name.replace("_history.jsonl", "_fossils.json")
+    let sidecar_name = if name.ends_with("_history.jsonl") {
+        name.replace("_history.jsonl", suffix)
     } else {
-        format!("{name}.fossils.json")
+        format!("{name}{}", suffix.replace('_', "."))
     };
-    output_path.with_file_name(fossil_name)
+    output_path.with_file_name(sidecar_name)
 }
 
-fn prepare_reprocess(output_path: &Path, reprocess: &str) -> (bool, HashSet<String>) {
+fn rewrite_jsonl_keeping(path: &Path, keep: &HashSet<String>) {
+    let Ok(file) = File::open(path) else {
+        return;
+    };
+    let kept: Vec<String> = BufReader::new(file)
+        .lines()
+        .map_while(Result::ok)
+        .filter(|line| {
+            serde_json::from_str::<serde_json::Value>(line)
+                .ok()
+                .and_then(|v| v.get("snapshot_date")?.as_str().map(|d| keep.contains(d)))
+                .unwrap_or(false)
+        })
+        .collect();
+    if let Ok(mut out) = File::create(path) {
+        for line in kept {
+            let _ = writeln!(out, "{line}");
+        }
+    }
+}
+
+fn prepare_reprocess(
+    output_path: &Path,
+    activity_path: &Path,
+    reprocess: &str,
+) -> (bool, HashSet<String>) {
     if reprocess == "all" || !output_path.exists() {
         let _ = fs::remove_file(output_path);
+        let _ = fs::remove_file(activity_path);
         return (false, HashSet::new());
     }
 
-    let lines: Vec<(String, String)> = File::open(output_path)
+    let mut processed: HashSet<String> = File::open(output_path)
         .ok()
         .map(|f| {
             BufReader::new(f)
@@ -382,13 +434,13 @@ fn prepare_reprocess(output_path: &Path, reprocess: &str) -> (bool, HashSet<Stri
                 .filter_map(|line| {
                     serde_json::from_str::<SnapshotData>(&line)
                         .ok()
-                        .map(|s| (s.snapshot_date, line))
+                        .map(|s| s.snapshot_date)
                 })
                 .collect()
         })
         .unwrap_or_default();
 
-    let mut processed: HashSet<String> = lines.iter().map(|(d, _)| d.clone()).collect();
+    let original_len = processed.len();
     if reprocess == "last" {
         if let Some(max_period) = processed.iter().max().cloned() {
             processed.remove(&max_period);
@@ -397,14 +449,9 @@ fn prepare_reprocess(output_path: &Path, reprocess: &str) -> (bool, HashSet<Stri
         processed.retain(|p| p.as_str() < reprocess);
     }
 
-    if processed.len() < lines.len()
-        && let Ok(mut file) = File::create(output_path)
-    {
-        for (date, line) in &lines {
-            if processed.contains(date) {
-                let _ = writeln!(file, "{line}");
-            }
-        }
+    if processed.len() < original_len {
+        rewrite_jsonl_keeping(output_path, &processed);
+        rewrite_jsonl_keeping(activity_path, &processed);
     }
     (true, processed)
 }
@@ -479,7 +526,8 @@ fn aggregate_buckets(file_compositions: &FileCompositions) -> Vec<CompositionBuc
 
 fn run_snapshots(
     args: &Args,
-    periods: &[(String, Oid)],
+    activity_path: &Path,
+    periods: &[(String, Oid, i64)],
     processed: &HashSet<String>,
     file_compositions: &mut FileCompositions,
     file_candidates: &mut HashMap<String, FossilCandidate>,
@@ -489,9 +537,19 @@ fn run_snapshots(
         .append(true)
         .open(&args.output)
         .unwrap();
-    let mut prev_tree_oid: Option<Oid> = None;
+    if let Some(parent) = activity_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let mut activity_file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(activity_path)
+        .unwrap();
 
-    for (idx, (period, commit_oid)) in periods.iter().enumerate() {
+    let mut prev_tree_oid: Option<Oid> = None;
+    let mut prev_commit_oid: Option<Oid> = None;
+
+    for (idx, (period, commit_oid, commit_ts)) in periods.iter().enumerate() {
         let repo = Repository::open(&args.repo_path).unwrap();
         let curr_tree = repo.find_commit(*commit_oid).unwrap().tree().unwrap();
 
@@ -503,14 +561,24 @@ fn run_snapshots(
                 period
             );
             prev_tree_oid = Some(curr_tree.id());
+            prev_commit_oid = Some(*commit_oid);
             continue;
         }
 
         let tracked = get_tracked_files(&repo, &curr_tree).unwrap();
-        let files_to_blame: Vec<String> = match prev_tree_oid {
-            Some(old_oid) if !file_compositions.is_empty() => {
-                let old_tree = repo.find_tree(old_oid).unwrap();
-                let changed = get_changed_files(&repo, &old_tree, &curr_tree).unwrap();
+        let tracked_source_files = tracked
+            .iter()
+            .filter(|p| classify_file(p).0 == FileCategory::Source)
+            .count();
+        let changed_from_prev = prev_tree_oid.map(|old_oid| {
+            let old_tree = repo.find_tree(old_oid).unwrap();
+            get_changed_files(&repo, &old_tree, &curr_tree).unwrap()
+        });
+        let files_changed_count = changed_from_prev.as_ref().map_or(tracked.len(), |c| {
+            c.iter().filter(|f| tracked.contains(*f)).count()
+        }) as u32;
+        let files_to_blame: Vec<String> = match changed_from_prev {
+            Some(changed) if !file_compositions.is_empty() => {
                 file_compositions.retain(|f, _| tracked.contains(f) && !changed.contains(f));
                 file_candidates.retain(|f, _| tracked.contains(f) && !changed.contains(f));
                 changed
@@ -545,9 +613,26 @@ fn run_snapshots(
         let snap = SnapshotData {
             snapshot_date: period.clone(),
             commit_hash: commit_oid.to_string(),
+            commit_timestamp: *commit_ts,
             buckets,
         };
         writeln!(out_file, "{}", serde_json::to_string(&snap).unwrap()).unwrap();
+
+        let activity = telemetry::compute_snapshot_activity(
+            &repo,
+            prev_commit_oid,
+            *commit_oid,
+            period,
+            files_changed_count,
+            tracked_source_files,
+        )
+        .unwrap();
+        writeln!(
+            activity_file,
+            "{}",
+            serde_json::to_string(&activity).unwrap()
+        )
+        .unwrap();
 
         if let Some(parent) = args.state.parent() {
             let _ = fs::create_dir_all(parent);
@@ -560,6 +645,7 @@ fn run_snapshots(
             let _ = serde_json::to_writer(BufWriter::new(state_file), &state);
         }
         prev_tree_oid = Some(curr_tree.id());
+        prev_commit_oid = Some(*commit_oid);
     }
 }
 
@@ -602,27 +688,27 @@ fn backfill_fossil_candidates(
 }
 
 fn extract_and_save_fossils(
-    repo_path: &Path,
+    args: &Args,
     fossils_path: &Path,
-    periods: &[(String, Oid)],
+    periods: &[(String, Oid, i64)],
     file_compositions: &mut FileCompositions,
     file_candidates: &mut HashMap<String, FossilCandidate>,
 ) {
-    let repo = Repository::open(repo_path).unwrap();
-    let genesis = find_genesis_fossil(&repo).unwrap_or_else(|e| {
+    let repo = Repository::open(&args.repo_path).unwrap();
+    let mut genesis = find_genesis_fossil(&repo).unwrap_or_else(|e| {
         error!("Failed to find genesis fossil: {e}");
         Fossil::default()
     });
 
     let view_commit = periods
         .last()
-        .map(|(_, oid)| oid.to_string())
+        .map(|(_, oid, _)| oid.to_string())
         .unwrap_or_else(|| get_default_branch_name(&repo));
 
-    if let Some((_, last_oid)) = periods.last() {
+    if let Some((_, last_oid, _)) = periods.last() {
         backfill_fossil_candidates(
             &repo,
-            repo_path,
+            &args.repo_path,
             *last_oid,
             file_compositions,
             file_candidates,
@@ -639,7 +725,7 @@ fn extract_and_save_fossils(
         source_only
     };
 
-    let survivor = pool
+    let mut survivor = pool
         .into_iter()
         .min_by(|a, b| {
             a.timestamp
@@ -651,6 +737,7 @@ fn extract_and_save_fossils(
             timestamp: oldest.timestamp,
             file: oldest.file.clone(),
             content: oldest.content.clone(),
+            content_notice: None,
             year: oldest.year.clone(),
             commit: oldest.commit.clone(),
             view_commit: view_commit.clone(),
@@ -661,11 +748,26 @@ fn extract_and_save_fossils(
             ..Fossil::default()
         });
 
+    let detected_spdx = args
+        .license
+        .as_deref()
+        .or_else(|| license::detect_spdx_license(&repo));
+    license::apply_license_policy(
+        &mut genesis.content,
+        &mut genesis.content_notice,
+        detected_spdx,
+        args.include_fossil_content,
+    );
+    license::apply_license_policy(
+        &mut survivor.content,
+        &mut survivor.content_notice,
+        detected_spdx,
+        args.include_fossil_content,
+    );
+
     let complete = !genesis.file.is_empty()
-        && !genesis.content.is_empty()
         && genesis.line > 0
         && !survivor.file.is_empty()
-        && !survivor.content.is_empty()
         && survivor.line > 0;
 
     if complete {
@@ -703,8 +805,13 @@ fn main() {
     }
 
     info!("Starting Theseus Engine for {:?}", args.repo_path);
-    let fossils_path = resolve_fossils_path(&args.output, args.fossils.as_deref());
-    let periods = get_snapshot_periods(&args.repo_path).unwrap_or_else(|e| {
+    let fossils_path = resolve_sidecar_path(&args.output, args.fossils.as_deref(), "_fossils.json");
+    let activity_path = resolve_sidecar_path(
+        &args.output,
+        args.activity_output.as_deref(),
+        "_activity.jsonl",
+    );
+    let periods = get_snapshot_periods(&args.repo_path, args.granularity).unwrap_or_else(|e| {
         error!("Failed to get snapshot periods: {e}");
         exit(1);
     });
@@ -713,12 +820,15 @@ fn main() {
     if let Some(parent) = args.output.parent() {
         fs::create_dir_all(parent).unwrap();
     }
-    let (is_append, processed) =
-        prepare_reprocess(&args.output, args.reprocess.as_deref().unwrap_or(""));
+    let (is_append, processed) = prepare_reprocess(
+        &args.output,
+        &activity_path,
+        args.reprocess.as_deref().unwrap_or(""),
+    );
     let last_commit = periods
         .iter()
-        .filter(|(p, _)| processed.contains(p))
-        .map(|(_, oid)| *oid)
+        .filter(|(p, _, _)| processed.contains(p))
+        .map(|(_, oid, _)| *oid)
         .next_back();
     let mut file_compositions = if is_append {
         load_matching_state(&args.state, last_commit)
@@ -730,13 +840,14 @@ fn main() {
     let start = Instant::now();
     run_snapshots(
         &args,
+        &activity_path,
         &periods,
         &processed,
         &mut file_compositions,
         &mut file_candidates,
     );
     extract_and_save_fossils(
-        &args.repo_path,
+        &args,
         &fossils_path,
         &periods,
         &mut file_compositions,
@@ -773,6 +884,7 @@ mod tests {
                 timestamp: 1600000000,
                 file: "README.md".to_string(),
                 content: "# Title".to_string(),
+                content_notice: None,
                 year: "2020".to_string(),
                 commit: "abc1234".to_string(),
                 view_commit: "abc1234567890".to_string(),
@@ -782,6 +894,7 @@ mod tests {
                 timestamp: 1650000000,
                 file: "src/main.rs".to_string(),
                 content: "fn main() {}".to_string(),
+                content_notice: None,
                 year: "2022".to_string(),
                 commit: "def5678".to_string(),
                 view_commit: "main".to_string(),
