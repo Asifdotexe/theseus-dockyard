@@ -1,0 +1,21 @@
+[package]
+name = "theseus-engine"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+chrono = "0.4.45"
+env_logger = "0.11.11"
+git2 = { version = "0.21.0", features = ["vendored-libgit2", "vendored-openssl"] }
+log = "0.4.33"
+rayon = "1.12.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+clap = { version = "4.5", features = ["derive"] }
+
+[profile.release]
+strip = true
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
