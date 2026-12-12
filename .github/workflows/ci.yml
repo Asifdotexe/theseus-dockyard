@@ -9,9 +9,10 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.head_ref || github.ref }}
+      - name: Checkout repository (SHA-256)
+        run: |
+          BRANCH="${{ github.head_ref || github.ref_name }}"
+          git clone --depth=1 --branch "$BRANCH" "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" .
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
