@@ -1,4 +1,7 @@
+mod classify;
+
 use clap::Parser;
+use classify::{FileCategory, classify_file};
 use log::{error, info};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -33,11 +36,22 @@ struct Args {
     reprocess: Option<String>,
 }
 
+const MAX_FILE_SIZE_BYTES: usize = 1_048_576;
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+struct CompositionBucket {
+    file_category: FileCategory,
+    language: String,
+    author_year: i32,
+    line_count: u64,
+    file_count: u32,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone)]
 struct SnapshotData {
     snapshot_date: String,
     commit_hash: String,
-    composition: HashMap<String, u32>,
+    buckets: Vec<CompositionBucket>,
 }
 
 type FileCompositions = HashMap<String, HashMap<String, u32>>;
@@ -116,10 +130,16 @@ fn get_snapshot_periods(repo_path: &Path) -> Result<Vec<(String, Oid)>, git2::Er
 fn get_tracked_files(repo: &Repository, tree: &Tree) -> Result<HashSet<String>, git2::Error> {
     let mut files = HashSet::new();
     tree.walk(git2::TreeWalkMode::PreOrder, |root, entry| {
+        if entry.kind() == Some(ObjectType::Commit)
+            || entry.filemode() == i32::from(git2::FileMode::Link)
+        {
+            return git2::TreeWalkResult::Ok;
+        }
         if entry.kind() == Some(ObjectType::Blob)
             && let Ok(blob) = repo.find_blob(entry.id())
             && !blob.is_binary()
             && blob.size() > 0
+            && blob.size() <= MAX_FILE_SIZE_BYTES
         {
             files.insert(format!("{}{}", root, entry.name().unwrap_or("")));
         }
@@ -265,7 +285,9 @@ fn find_genesis_fossil(repo: &Repository) -> Result<Fossil, git2::Error> {
         let tree = repo.find_commit(root_oid)?.tree()?;
         let mut entries = Vec::new();
         tree.walk(git2::TreeWalkMode::PreOrder, |root, entry| {
-            if entry.kind() == Some(ObjectType::Blob) {
+            if entry.kind() == Some(ObjectType::Blob)
+                && entry.filemode() != i32::from(git2::FileMode::Link)
+            {
                 entries.push((
                     format!("{}{}", root, entry.name().unwrap_or("")),
                     entry.id(),
@@ -273,11 +295,15 @@ fn find_genesis_fossil(repo: &Repository) -> Result<Fossil, git2::Error> {
             }
             git2::TreeWalkResult::Ok
         })?;
-        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        entries.sort_by(|a, b| {
+            let a_non_source = classify_file(&a.0).0 != FileCategory::Source;
+            let b_non_source = classify_file(&b.0).0 != FileCategory::Source;
+            a_non_source.cmp(&b_non_source).then_with(|| a.0.cmp(&b.0))
+        });
 
         for (file_path, blob_oid) in entries {
             let blob = repo.find_blob(blob_oid)?;
-            if blob.is_binary() || blob.size() == 0 {
+            if blob.is_binary() || blob.size() == 0 || blob.size() > MAX_FILE_SIZE_BYTES {
                 continue;
             }
             if let Ok(text) = std::str::from_utf8(blob.content())
@@ -415,6 +441,42 @@ fn load_matching_state(state_path: &Path, last_commit: Option<Oid>) -> FileCompo
     }
 }
 
+fn aggregate_buckets(file_compositions: &FileCompositions) -> Vec<CompositionBucket> {
+    let mut map: HashMap<(FileCategory, &str, i32), (u64, u32)> = HashMap::new();
+    for (path, year_counts) in file_compositions {
+        let (category, lang) = classify_file(path);
+        for (year_str, &lines) in year_counts {
+            let Ok(author_year) = year_str.parse::<i32>() else {
+                continue;
+            };
+            let entry = map.entry((category, lang, author_year)).or_insert((0, 0));
+            entry.0 += u64::from(lines);
+            entry.1 += 1;
+        }
+    }
+    let mut buckets: Vec<CompositionBucket> = map
+        .into_iter()
+        .map(
+            |((file_category, language, author_year), (line_count, file_count))| {
+                CompositionBucket {
+                    file_category,
+                    language: language.to_string(),
+                    author_year,
+                    line_count,
+                    file_count,
+                }
+            },
+        )
+        .collect();
+    buckets.sort_by(|a, b| {
+        a.file_category
+            .cmp(&b.file_category)
+            .then_with(|| a.language.cmp(&b.language))
+            .then_with(|| a.author_year.cmp(&b.author_year))
+    });
+    buckets
+}
+
 fn run_snapshots(
     args: &Args,
     periods: &[(String, Oid)],
@@ -471,23 +533,19 @@ fn run_snapshots(
         file_compositions.extend(new_comps);
         file_candidates.extend(new_cands);
 
-        let mut age_dist: HashMap<String, u32> = HashMap::new();
-        for comp in file_compositions.values() {
-            for (year, count) in comp {
-                *age_dist.entry(year.clone()).or_insert(0) += count;
-            }
-        }
+        let buckets = aggregate_buckets(file_compositions);
+        let total_lines: u64 = buckets.iter().map(|b| b.line_count).sum();
         info!(
             "Period {} done in {:.2?}. Total lines: {}",
             period,
             start.elapsed(),
-            age_dist.values().sum::<u32>()
+            total_lines
         );
 
         let snap = SnapshotData {
             snapshot_date: period.clone(),
             commit_hash: commit_oid.to_string(),
-            composition: age_dist,
+            buckets,
         };
         writeln!(out_file, "{}", serde_json::to_string(&snap).unwrap()).unwrap();
 
@@ -571,8 +629,18 @@ fn extract_and_save_fossils(
         );
     }
 
-    let survivor = file_candidates
+    let source_only: Vec<&FossilCandidate> = file_candidates
         .values()
+        .filter(|c| classify_file(&c.file).0 == FileCategory::Source)
+        .collect();
+    let pool: Vec<&FossilCandidate> = if source_only.is_empty() {
+        file_candidates.values().collect()
+    } else {
+        source_only
+    };
+
+    let survivor = pool
+        .into_iter()
         .min_by(|a, b| {
             a.timestamp
                 .cmp(&b.timestamp)
