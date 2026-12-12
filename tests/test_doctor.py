@@ -30,8 +30,7 @@ def test_check_duckdb() -> None:
 def test_check_github_token_unset(monkeypatch, capsys) -> None:
     monkeypatch.delenv("GITHUB_TOKEN", raising=False)
     doctor.check_github_token()
-    out = capsys.readouterr().out
-    assert "GITHUB_TOKEN not set" in out
+    assert "GITHUB_TOKEN not set" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(("engine_ok", "expected"), [(False, 1), (True, 0)])
