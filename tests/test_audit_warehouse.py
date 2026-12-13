@@ -118,3 +118,45 @@ def test_merge_shard_dbs(tmp_path: Path) -> None:
     with sqlite3.connect(merged) as conn:
         cnt = cast(tuple[int] | None, conn.execute("SELECT COUNT(*) FROM repo_runs").fetchone())
     assert cnt is not None and cnt[0] == 3
+
+
+def test_merge_shard_dbs_lattice_order_invariance(tmp_path: Path) -> None:
+    s_active = tmp_path / "shard_active.db"
+    s_stale = tmp_path / "shard_stale.db"
+    ddl = """
+        CREATE TABLE repo_runs (
+            repo_id TEXT PRIMARY KEY,
+            status TEXT NOT NULL,
+            duration_sec REAL,
+            error_msg TEXT,
+            last_snapshot TEXT,
+            updated_at TEXT NOT NULL
+        )
+    """
+    with sqlite3.connect(s_active) as conn:
+        _ = conn.execute(ddl)
+        _ = conn.execute("INSERT INTO repo_runs VALUES ('org/done', 'completed', 120.0, NULL, '2026-12', '2026-01-02')")
+        _ = conn.execute(
+            "INSERT INTO repo_runs VALUES ('org/timedout', 'failed', 2399.5, 'Timed out', '2022-05', '2026-01-02')"
+        )
+    with sqlite3.connect(s_stale) as conn:
+        _ = conn.execute(ddl)
+        _ = conn.execute("INSERT INTO repo_runs VALUES ('org/done', 'failed', 10.0, 'old', NULL, '2026-01-01')")
+        _ = conn.execute("INSERT INTO repo_runs VALUES ('org/timedout', 'pending', 899.0, NULL, NULL, '2026-01-03')")
+
+    for idx, order in enumerate(([s_active, s_stale], [s_stale, s_active])):
+        merged = tmp_path / f"merged_{idx}.db"
+        audit_warehouse.merge_shard_dbs(order, merged)
+        with sqlite3.connect(merged) as conn:
+            rows = dict(
+                cast(
+                    list[tuple[str, str]],
+                    conn.execute("SELECT repo_id, status FROM repo_runs").fetchall(),
+                )
+            )
+            dur = cast(
+                tuple[float] | None,
+                conn.execute("SELECT duration_sec FROM repo_runs WHERE repo_id = 'org/timedout'").fetchone(),
+            )
+        assert rows == {"org/done": "completed", "org/timedout": "failed"}
+        assert dur is not None and dur[0] == 2399.5

@@ -155,3 +155,25 @@ def test_timeout_and_failure_cleanup_scratch(tmp_path: Path, monkeypatch: pytest
     assert (state_dir / "org__bad_state.json.zst").exists()
     assert not (scratch_dir / "org__bad_state.json").exists()
     assert not (scratch_dir / "org__bad.git").exists()
+
+
+def test_init_runs_db_scopes_resets_to_shard_jobs(tmp_path: Path) -> None:
+    db_path = tmp_path / "runs.db"
+    job_a = run_batch.RepoJob(repo_id="org/a", url="https://example.com/a", spdx_id="MIT")
+    job_b = run_batch.RepoJob(repo_id="org/b", url="https://example.com/b", spdx_id="MIT")
+
+    _ = run_batch.init_runs_db(db_path, [job_a, job_b], retry_failed=False)
+    run_batch.update_run_status(db_path, run_batch.RepoResult("org/a", "failed", 100.0, "timeout", "2020-01"))
+    run_batch.update_run_status(db_path, run_batch.RepoResult("org/b", "failed", 2399.0, "timeout", "2022-05"))
+
+    # Shard running only job_a with retry_failed=True must NOT reset org/b
+    pending = run_batch.init_runs_db(db_path, [job_a], retry_failed=True)
+    assert [j.repo_id for j in pending] == ["org/a"]
+    with sqlite3.connect(db_path) as conn:
+        statuses = dict(
+            cast(
+                list[tuple[str, str]],
+                conn.execute("SELECT repo_id, status FROM repo_runs").fetchall(),
+            )
+        )
+    assert statuses == {"org/a": "pending", "org/b": "failed"}
