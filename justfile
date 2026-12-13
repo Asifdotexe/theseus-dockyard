@@ -24,6 +24,10 @@ doctor:
 corpus:
     uv run python scripts/build_corpus.py
 
+# Run parallel theseus-engine batch scrape across corpus_manifest.json
+scrape:
+    uv run python scripts/run_batch.py
+
 # Format and lint Python and Rust code
 lint:
     uv run ruff check scripts tests

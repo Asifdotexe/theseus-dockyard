@@ -27,6 +27,15 @@ jobs:
       - name: Install Python dependencies
         run: uv sync
 
+      - name: Format, clippy & release build (Rust)
+        run: |
+          cargo fmt --manifest-path engine/Cargo.toml -- --check
+          cargo clippy --manifest-path engine/Cargo.toml --all-targets -- -D warnings
+          cargo build --release --manifest-path engine/Cargo.toml
+
+      - name: Run Rust tests
+        run: cargo test --manifest-path engine/Cargo.toml
+
       - name: Lint & format check (Python)
         run: |
           uv run ruff check scripts tests
@@ -34,12 +43,4 @@ jobs:
 
       - name: Run Python tests
         run: uv run pytest
-
-      - name: Format & clippy check (Rust)
-        run: |
-          cargo fmt --manifest-path engine/Cargo.toml -- --check
-          cargo clippy --manifest-path engine/Cargo.toml --all-targets -- -D warnings
-
-      - name: Run Rust tests
-        run: cargo test --manifest-path engine/Cargo.toml
 

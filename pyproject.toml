@@ -10,6 +10,7 @@ requires-python = ">=3.12"
 dependencies = [
     "duckdb>=1.2.0",
     "python-dotenv>=1.0.1",
+    "zstandard>=0.23.0",
 ]
 
 [dependency-groups]
@@ -33,3 +34,4 @@ pythonpath = ["."]
 [tool.pyright]
 venvPath = "."
 venv = ".venv"
+pythonVersion = "3.12"
