@@ -1,17 +1,17 @@
-# Server Setup Guide (VPS / Headless / Docker)
+# Server setup guide (VPS / headless / Docker)
 
-Use this guide when setting up `theseus-dockyard` from scratch on a fresh server to run data-processing workloads.
+Set up `theseus-dockyard` from scratch on a fresh server to run data-processing workloads.
 
 ---
 
-## Option A: Bare-Metal Ubuntu / Debian Server (Recommended)
+## Option A: Bare-metal Ubuntu or Debian server (recommended)
 
-1. **Install system packages** (`perl` and `build-essential` are needed to compile vendored `OpenSSL` and `libgit2`):
+1. Install system packages (`perl` and `build-essential` are needed to compile vendored `OpenSSL` and `libgit2`):
    ```bash
    sudo apt update && sudo apt install -y git curl build-essential perl ca-certificates
    ```
 
-2. **Install Rust, `uv`, and `just`:**
+2. Install Rust, `uv`, and `just`:
    ```bash
    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
    source "$HOME/.cargo/env"
@@ -20,17 +20,17 @@ Use this guide when setting up `theseus-dockyard` from scratch on a fresh server
    cargo install just
    ```
 
-3. **Clone and configure secrets:**
+3. Clone the repository and configure secrets:
    ```bash
    git clone https://github.com/Asifdotexe/theseus-dockyard.git
    cd theseus-dockyard
    cp .env.example .env
    ```
    Edit `.env` and set:
-   - `GITHUB_TOKEN` — required for corpus discovery & avoiding GitHub rate limits.
-   - `HF_TOKEN` / `ZENODO_TOKEN` — only needed if this server will publish datasets.
+   - `GITHUB_TOKEN`: required for corpus discovery and higher GitHub rate limits.
+   - `HF_TOKEN` / `ZENODO_TOKEN`: only needed if this server will publish datasets.
 
-4. **Build and verify:**
+4. Build and verify:
    ```bash
    just setup
    just doctor
@@ -39,7 +39,7 @@ Use this guide when setting up `theseus-dockyard` from scratch on a fresh server
 
 ---
 
-## Option B: Docker Container
+## Option B: Docker container
 
 If you prefer an isolated container with all toolchains pre-installed:
 
