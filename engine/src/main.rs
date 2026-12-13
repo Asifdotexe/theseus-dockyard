@@ -1,4 +1,5 @@
 mod classify;
+mod deps;
 mod license;
 mod telemetry;
 
@@ -42,6 +43,9 @@ struct Args {
     /// Optional explicit path to write per-snapshot commit/churn activity telemetry JSONL
     #[arg(long)]
     activity_output: Option<PathBuf>,
+    /// Optional explicit path to write per-snapshot manifest dependency JSONL
+    #[arg(long)]
+    deps_output: Option<PathBuf>,
     /// Snapshot sampling granularity: "monthly" (default) or "quarterly"
     #[arg(long, value_enum, default_value_t = Granularity::Monthly)]
     granularity: Granularity,
@@ -417,11 +421,13 @@ fn rewrite_jsonl_keeping(path: &Path, keep: &HashSet<String>) {
 fn prepare_reprocess(
     output_path: &Path,
     activity_path: &Path,
+    deps_path: &Path,
     reprocess: &str,
 ) -> (bool, HashSet<String>) {
     if reprocess == "all" || !output_path.exists() {
         let _ = fs::remove_file(output_path);
         let _ = fs::remove_file(activity_path);
+        let _ = fs::remove_file(deps_path);
         return (false, HashSet::new());
     }
 
@@ -452,6 +458,7 @@ fn prepare_reprocess(
     if processed.len() < original_len {
         rewrite_jsonl_keeping(output_path, &processed);
         rewrite_jsonl_keeping(activity_path, &processed);
+        rewrite_jsonl_keeping(deps_path, &processed);
     }
     (true, processed)
 }
@@ -527,6 +534,7 @@ fn aggregate_buckets(file_compositions: &FileCompositions) -> Vec<CompositionBuc
 fn run_snapshots(
     args: &Args,
     activity_path: &Path,
+    deps_path: &Path,
     periods: &[(String, Oid, i64)],
     processed: &HashSet<String>,
     file_compositions: &mut FileCompositions,
@@ -545,9 +553,18 @@ fn run_snapshots(
         .append(true)
         .open(activity_path)
         .unwrap();
+    if let Some(parent) = deps_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let mut deps_file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(deps_path)
+        .unwrap();
 
     let mut prev_tree_oid: Option<Oid> = None;
     let mut prev_commit_oid: Option<Oid> = None;
+    let mut deps_cache = deps::DepsCache::new();
 
     for (idx, (period, commit_oid, commit_ts)) in periods.iter().enumerate() {
         let repo = Repository::open(&args.repo_path).unwrap();
@@ -633,6 +650,18 @@ fn run_snapshots(
             serde_json::to_string(&activity).unwrap()
         )
         .unwrap();
+
+        if let Ok(dep_records) = deps::collect_snapshot_dependencies(
+            &repo,
+            &curr_tree,
+            period,
+            &commit_oid.to_string(),
+            &mut deps_cache,
+        ) {
+            for rec in dep_records {
+                writeln!(deps_file, "{}", serde_json::to_string(&rec).unwrap()).unwrap();
+            }
+        }
 
         if let Some(parent) = args.state.parent() {
             let _ = fs::create_dir_all(parent);
@@ -811,6 +840,7 @@ fn main() {
         args.activity_output.as_deref(),
         "_activity.jsonl",
     );
+    let deps_path = resolve_sidecar_path(&args.output, args.deps_output.as_deref(), "_deps.jsonl");
     let periods = get_snapshot_periods(&args.repo_path, args.granularity).unwrap_or_else(|e| {
         error!("Failed to get snapshot periods: {e}");
         exit(1);
@@ -823,6 +853,7 @@ fn main() {
     let (is_append, processed) = prepare_reprocess(
         &args.output,
         &activity_path,
+        &deps_path,
         args.reprocess.as_deref().unwrap_or(""),
     );
     let last_commit = periods
@@ -841,6 +872,7 @@ fn main() {
     run_snapshots(
         &args,
         &activity_path,
+        &deps_path,
         &periods,
         &processed,
         &mut file_compositions,
