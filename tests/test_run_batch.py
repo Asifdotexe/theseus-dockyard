@@ -177,3 +177,47 @@ def test_init_runs_db_scopes_resets_to_shard_jobs(tmp_path: Path) -> None:
             )
         )
     assert statuses == {"org/a": "pending", "org/b": "failed"}
+
+
+def test_max_batch_seconds_stops_scheduling_and_preserves_pending(tmp_path: Path) -> None:
+    engine_bin = run_batch.default_engine_path().resolve()
+    if not engine_bin.exists():
+        pytest.skip(f"Release binary not built at {engine_bin}")
+
+    manifest_path = tmp_path / "corpus_manifest.json"
+    _ = manifest_path.write_text(
+        json.dumps(
+            {
+                "repos": [
+                    {"repo_id": "org/a", "url": "https://example.com/a", "spdx_id": "MIT"},
+                    {"repo_id": "org/b", "url": "https://example.com/b", "spdx_id": "MIT"},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    warehouse_dir = tmp_path / "warehouse"
+    db_path = warehouse_dir / "runs.db"
+    job_a = run_batch.RepoJob("org/a", "https://example.com/a", "MIT")
+    job_b = run_batch.RepoJob("org/b", "https://example.com/b", "MIT")
+    _ = run_batch.init_runs_db(db_path, [job_a, job_b], retry_failed=False)
+    run_batch.update_run_status(db_path, run_batch.RepoResult("org/a", "completed", 5.0, None, "2026-12"))
+
+    completed, failed = run_batch.run_batch(
+        manifest_path=manifest_path,
+        output_dir=warehouse_dir,
+        scratch_dir=tmp_path / "scratch",
+        engine_bin=engine_bin,
+        workers=1,
+        threads_per_worker=1,
+        max_batch_seconds=0,
+    )
+    assert (completed, failed) == (0, 0)
+    with sqlite3.connect(db_path) as conn:
+        statuses = dict(
+            cast(
+                list[tuple[str, str]],
+                conn.execute("SELECT repo_id, status FROM repo_runs").fetchall(),
+            )
+        )
+    assert statuses == {"org/a": "completed", "org/b": "pending"}

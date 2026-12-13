@@ -183,3 +183,46 @@ def test_build_corpus_dry_run_writes_no_files(tmp_path: Path) -> None:
     assert len(records) > 0
     assert points <= 20
     assert not out_dir.exists()
+
+
+def test_seed_manifest_preserves_existing_and_fills_delta(tmp_path: Path) -> None:
+    counter = 0
+
+    def fake_graphql(_token: str, query: str, _cursor: str | None) -> JsonDict:
+        nonlocal counter
+        nodes: list[JsonDict] = []
+        for _ in range(30):
+            counter += 1
+            nodes.append(_make_repo_node(f"org/seed-or-new-{counter}"))
+        return {
+            "rateLimit": {"cost": 1, "remaining": 4999},
+            "search": {"pageInfo": {"hasNextPage": False}, "nodes": nodes},
+        }
+
+    out_dir = tmp_path / "warehouse"
+    initial_records, _ = build_corpus.build_corpus(
+        github_token="fake-token",
+        total_repos=30,
+        output_dir=out_dir,
+        query_fn=fake_graphql,
+    )
+    assert len(initial_records) == 30
+    initial_ids = [cast(str, r["repo_id"]) for r in initial_records]
+
+    seed_manifest = out_dir / "corpus_manifest.json"
+    expanded_records, _ = build_corpus.build_corpus(
+        github_token="fake-token",
+        total_repos=300,
+        output_dir=out_dir,
+        query_fn=fake_graphql,
+        seed_manifest_path=seed_manifest,
+    )
+    assert len(expanded_records) == 300
+    expanded_ids = [cast(str, r["repo_id"]) for r in expanded_records]
+    assert len(set(expanded_ids)) == 300
+    assert expanded_ids[:30] == initial_ids
+
+    parquet_path = out_dir / "repos_metadata.parquet"
+    with duckdb.connect() as conn:
+        count_row = conn.execute(f"SELECT COUNT(DISTINCT repo_id) FROM '{parquet_path.as_posix()}'").fetchone()
+    assert count_row is not None and count_row[0] == 300

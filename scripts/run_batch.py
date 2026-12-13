@@ -12,7 +12,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable
-from concurrent.futures import Future, ProcessPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -352,6 +352,7 @@ def run_batch(
     retry_failed: bool = False,
     shard_index: int = 0,
     num_shards: int = 1,
+    max_batch_seconds: int | None = None,
 ) -> tuple[int, int]:
     """Run ``theseus-engine`` in parallel across pending corpus repositories.
 
@@ -387,10 +388,25 @@ def run_batch(
     state_dir = resolved_output / "state"
     completed_count = 0
     failed_count = 0
+    batch_deadline = None if max_batch_seconds is None else time.monotonic() + max_batch_seconds
+    job_iter = iter(pending_jobs)
+    max_in_flight = max(1, workers)
 
     with ProcessPoolExecutor(max_workers=workers) as pool:
         future_to_id: dict[Future[RepoResult], str] = {}
-        for job in pending_jobs:
+
+        def _submit_next() -> bool:
+            if batch_deadline is not None:
+                remaining = int(batch_deadline - time.monotonic())
+                if remaining <= 0:
+                    return False
+                effective_timeout = min(timeout_sec, remaining)
+            else:
+                effective_timeout = timeout_sec
+            try:
+                job = next(job_iter)
+            except StopIteration:
+                return False
             mark_in_progress(db_path, job.repo_id, "running")
             future = pool.submit(
                 process_single_repo,
@@ -400,21 +416,29 @@ def run_batch(
                 state_dir,
                 resolved_engine,
                 threads_per_worker,
-                timeout_sec,
+                effective_timeout,
             )
             future_to_id[future] = job.repo_id
+            return True
 
-        for future in as_completed(future_to_id):
-            repo_id = future_to_id[future]
-            try:
-                result = future.result()
-            except Exception as worker_err:  # noqa: BLE001
-                result = RepoResult(repo_id, "failed", 0.0, str(worker_err), None)
-            update_run_status(db_path, result)
-            if result.status == "completed":
-                completed_count += 1
-            else:
-                failed_count += 1
+        while len(future_to_id) < max_in_flight and _submit_next():
+            pass
+
+        while future_to_id:
+            done, _ = wait(future_to_id, return_when=FIRST_COMPLETED)
+            for future in done:
+                repo_id = future_to_id.pop(future)
+                try:
+                    result = future.result()
+                except Exception as worker_err:  # noqa: BLE001
+                    result = RepoResult(repo_id, "failed", 0.0, str(worker_err), None)
+                update_run_status(db_path, result)
+                if result.status == "completed":
+                    completed_count += 1
+                else:
+                    failed_count += 1
+            while len(future_to_id) < max_in_flight and _submit_next():
+                pass
 
     _cleanup_path(resolved_scratch)
     return completed_count, failed_count
@@ -437,6 +461,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     _ = parser.add_argument("--retry-failed", action="store_true")
     _ = parser.add_argument("--shard-index", type=int, default=0)
     _ = parser.add_argument("--num-shards", type=int, default=1)
+    _ = parser.add_argument("--max-batch-seconds", type=int, default=None)
     return parser.parse_args(argv)
 
 
@@ -456,6 +481,7 @@ def main() -> int:
             retry_failed=bool(cast(object, args.retry_failed)),
             shard_index=cast(int, args.shard_index),
             num_shards=cast(int, args.num_shards),
+            max_batch_seconds=cast(int | None, args.max_batch_seconds),
         )
     except (FileNotFoundError, ValueError) as error:
         print(f"[FAIL] Batch run failed: {error}", file=sys.stderr)
