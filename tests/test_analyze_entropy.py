@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 from typing import cast
 
@@ -73,14 +74,14 @@ def test_pre_llm_vs_ai_era_and_bulk_sensitivity(tmp_path: Path) -> None:
         repo_pre = f"org/pre-{idx}"
         for t in range(24):
             snap_date = _add_months(2020, 1, t)
-            lines = round(10_000 * (2.0 ** (-t / 12.0)))
+            lines = round(10_000 * math.pow(2.0, -t / 12.0))
             snap_rows.append((repo_pre, snap_date, "a" * 40, 1000, "source", "python", 2020, lines, 5))
             act_rows.append((repo_pre, snap_date, 2, 1, 10, 5, 1, 1, False, 0))
 
         repo_ai = f"org/ai-{idx}"
         for t in range(18):
             snap_date = _add_months(2024, 1, t)
-            lines = round(10_000 * (2.0 ** (-t / 4.0)))
+            lines = round(10_000 * math.pow(2.0, -t / 4.0))
             # Inject a bulk formatter spike at t=6..7 (drops lines artificially right around half-life crossing)
             is_bulk = t in {6, 7}
             if is_bulk:
