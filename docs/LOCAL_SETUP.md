@@ -1,6 +1,6 @@
-# Local Setup Guide (macOS, Windows, Linux)
+# Local setup guide (macOS, Windows, Linux)
 
-Install these four tools once, then follow [Start as a Developer](../README.md#start-as-a-developer). (`uv` manages Python 3.12+ automatically, and Docker is **not** required for local development.)
+Install these four tools once, then follow [Start as a developer](../README.md#start-as-a-developer). `uv` manages Python 3.12+ automatically, and Docker is not required for local development.
 
 ---
 
@@ -19,9 +19,9 @@ Restart your terminal so `cargo` and `uv` are on `PATH`.
 
 ## Windows
 
-1. **Git:** Install via `winget install Git.Git` (or [git-scm.com](https://git-scm.com/download/win)).
-2. **C++ Build Tools (required by Rust on Windows):** Download [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/), run the installer, and check **Desktop development with C++**.
-3. **Rust, `uv`, and `just` (PowerShell):**
+1. Install Git via `winget install Git.Git` (or from [git-scm.com](https://git-scm.com/download/win)).
+2. Install Visual Studio C++ Build Tools (required by Rust on Windows for the linker): download [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/), run the installer, and check "Desktop development with C++".
+3. Install Rust, `uv`, and `just` in PowerShell:
    ```powershell
    winget install Rustlang.Rustup
    powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
@@ -40,7 +40,7 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 curl -LsSf https://astral.sh/uv/install.sh | sh
 ```
 
-Install `just` via Cargo (after restarting your shell):
+After restarting your shell, install `just` via Cargo:
 
 ```bash
 cargo install just
@@ -48,6 +48,6 @@ cargo install just
 
 ---
 
-## Next Step
+## Next step
 
-Return to [Start as a Developer](../README.md#start-as-a-developer) to clone the repo, run `just setup`, and verify with `just doctor`.
+Return to [Start as a developer](../README.md#start-as-a-developer) to clone the repo, run `just setup`, and verify with `just doctor`.

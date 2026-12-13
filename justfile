@@ -1,5 +1,6 @@
 # Cross-platform task runner for theseus-dockyard
-set windows-shell := ["powershell.exe", "-NoLogo", "-Command"]
+[windows]
+set shell := ["powershell.exe", "-NoLogo", "-Command"]
 
 # List available recipes
 default:
@@ -18,6 +19,10 @@ test:
 # Verify toolchain, binaries, DuckDB, and GitHub API connectivity
 doctor:
     uv run python scripts/doctor.py
+
+# Discover and stratify the 300-repo corpus into warehouse/
+corpus:
+    uv run python scripts/build_corpus.py
 
 # Format and lint Python and Rust code
 lint:
