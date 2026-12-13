@@ -139,3 +139,19 @@ def test_timeout_and_failure_cleanup_scratch(tmp_path: Path, monkeypatch: pytest
     assert res_timeout.status == "failed"
     assert res_timeout.error_msg is not None and "Timed out" in res_timeout.error_msg
     assert not (scratch_dir / "org__bad.git").exists()
+
+    def clone_ok_then_engine_timeout(*args: object, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        cmd = cast(list[str], args[0])
+        if cmd[0] == "git":
+            Path(cmd[-1]).mkdir(parents=True, exist_ok=True)
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        state_idx = cmd.index("--state") + 1
+        _ = Path(cmd[state_idx]).write_text('{"commit_hash":"abc","file_compositions":{}}', encoding="utf-8")
+        raise subprocess.TimeoutExpired(cmd=cmd, timeout=1)
+
+    monkeypatch.setattr(subprocess, "run", clone_ok_then_engine_timeout)
+    res_engine_timeout = run_batch.process_single_repo(job, scratch_dir, raw_dir, state_dir, Path("engine"), 1, 1)
+    assert res_engine_timeout.status == "failed"
+    assert (state_dir / "org__bad_state.json.zst").exists()
+    assert not (scratch_dir / "org__bad_state.json").exists()
+    assert not (scratch_dir / "org__bad.git").exists()

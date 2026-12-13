@@ -298,22 +298,22 @@ def process_single_repo(
             err = (engine_res.stderr or engine_res.stdout or "theseus-engine failed").strip()[-500:]
             return RepoResult(job.repo_id, "failed", round(time.monotonic() - start_time, 2), err, None)
 
-        if temp_state_path.exists():
-            compress_file_to_zst(temp_state_path, compressed_state_path)
-
         last_snapshot = _read_last_snapshot_date(history_path)
         return RepoResult(job.repo_id, "completed", round(time.monotonic() - start_time, 2), None, last_snapshot)
     except subprocess.TimeoutExpired:
+        last_snapshot = _read_last_snapshot_date(history_path)
         return RepoResult(
             job.repo_id,
             "failed",
             round(time.monotonic() - start_time, 2),
             f"Timed out after {timeout_sec}s",
-            None,
+            last_snapshot,
         )
     except OSError as os_error:
         return RepoResult(job.repo_id, "failed", round(time.monotonic() - start_time, 2), str(os_error), None)
     finally:
+        if temp_state_path.exists() and temp_state_path.stat().st_size > 0:
+            compress_file_to_zst(temp_state_path, compressed_state_path)
         _cleanup_path(clone_dir)
         _cleanup_path(temp_state_path)
 

@@ -74,7 +74,16 @@ def merge_shard_dbs(shard_dbs: list[Path], target_db: Path) -> None:
                     ).fetchall(),
                 )
             _ = dst_conn.executemany(
-                "INSERT OR REPLACE INTO repo_runs VALUES (?, ?, ?, ?, ?, ?)",
+                """
+                INSERT INTO repo_runs VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(repo_id) DO UPDATE SET
+                    status = excluded.status,
+                    duration_sec = excluded.duration_sec,
+                    error_msg = excluded.error_msg,
+                    last_snapshot = excluded.last_snapshot,
+                    updated_at = excluded.updated_at
+                WHERE repo_runs.status != 'completed' OR excluded.status = 'completed'
+                """,
                 rows,
             )
 
