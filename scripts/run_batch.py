@@ -318,6 +318,18 @@ def process_single_repo(
         _cleanup_path(temp_state_path)
 
 
+def shard_jobs(jobs: list[RepoJob], shard_index: int, num_shards: int) -> list[RepoJob]:
+    """Return the deterministic slice of jobs assigned to ``shard_index``.
+
+    :param jobs: Full list of repository jobs.
+    :param shard_index: Zero-based shard index.
+    :param num_shards: Total number of shards.
+    """
+    if num_shards < 1 or not (0 <= shard_index < num_shards):
+        raise ValueError(f"Invalid shard configuration: shard_index={shard_index}, num_shards={num_shards}")
+    return [job for idx, job in enumerate(jobs) if idx % num_shards == shard_index]
+
+
 def run_batch(
     manifest_path: Path | None = None,
     output_dir: Path | None = None,
@@ -328,6 +340,8 @@ def run_batch(
     timeout_sec: int = 900,
     limit: int | None = None,
     retry_failed: bool = False,
+    shard_index: int = 0,
+    num_shards: int = 1,
 ) -> tuple[int, int]:
     """Run ``theseus-engine`` in parallel across pending corpus repositories.
 
@@ -352,7 +366,8 @@ def run_batch(
     _cleanup_path(resolved_scratch)
     resolved_scratch.mkdir(parents=True, exist_ok=True)
 
-    jobs = load_manifest_jobs(resolved_manifest, limit=limit)
+    all_jobs = load_manifest_jobs(resolved_manifest, limit=limit)
+    jobs = shard_jobs(all_jobs, shard_index=shard_index, num_shards=num_shards)
     db_path = resolved_output / "runs.db"
     pending_jobs = init_runs_db(db_path, jobs, retry_failed=retry_failed)
     if not pending_jobs:
@@ -410,6 +425,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     _ = parser.add_argument("--timeout-sec", type=int, default=900)
     _ = parser.add_argument("--limit", type=int, default=None)
     _ = parser.add_argument("--retry-failed", action="store_true")
+    _ = parser.add_argument("--shard-index", type=int, default=0)
+    _ = parser.add_argument("--num-shards", type=int, default=1)
     return parser.parse_args(argv)
 
 
@@ -427,6 +444,8 @@ def main() -> int:
             timeout_sec=cast(int, args.timeout_sec),
             limit=cast(int | None, args.limit),
             retry_failed=bool(cast(object, args.retry_failed)),
+            shard_index=cast(int, args.shard_index),
+            num_shards=cast(int, args.num_shards),
         )
     except (FileNotFoundError, ValueError) as error:
         print(f"[FAIL] Batch run failed: {error}", file=sys.stderr)
