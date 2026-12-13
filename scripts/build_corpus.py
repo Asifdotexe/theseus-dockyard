@@ -372,12 +372,35 @@ def write_outputs(
     return manifest_path, parquet_path
 
 
+def _load_seed_records(
+    seed_manifest_path: Path | None,
+) -> tuple[list[JsonDict], set[str], dict[tuple[str, str], int]]:
+    if seed_manifest_path is None or not seed_manifest_path.exists():
+        return [], set(), {}
+    payload = _as_dict(cast(object, json.loads(seed_manifest_path.read_text(encoding="utf-8"))))
+    seed_records: list[JsonDict] = []
+    seen_repo_ids: set[str] = set()
+    seed_counts: dict[tuple[str, str], int] = {}
+    for raw_item in _as_list(payload.get("repos")):
+        record = _as_dict(raw_item)
+        repo_id = _as_str(record.get("repo_id"))
+        if not repo_id or repo_id in seen_repo_ids:
+            continue
+        seen_repo_ids.add(repo_id)
+        seed_records.append(record)
+        key = (_as_str(record.get("stratum_language")), _as_str(record.get("era_cohort")))
+        if key[0] and key[1]:
+            seed_counts[key] = seed_counts.get(key, 0) + 1
+    return seed_records, seen_repo_ids, seed_counts
+
+
 def build_corpus(
     github_token: str,
     total_repos: int = 300,
     output_dir: Path | None = None,
     dry_run: bool = False,
     query_fn: GraphQLQueryFn = execute_graphql_query,
+    seed_manifest_path: Path | None = None,
 ) -> tuple[list[JsonDict], int]:
     """Discover a stratified repository corpus and optionally persist outputs.
 
@@ -386,6 +409,7 @@ def build_corpus(
     :param output_dir: Target output directory for manifest, Parquet, and cache DB.
     :param dry_run: When ``True``, skip writing manifest/Parquet/cache files to disk.
     :param query_fn: Callable executing GraphQL queries (injectable for testing).
+    :param seed_manifest_path: Optional existing ``corpus_manifest.json`` to preserve and expand.
     """
     resolved_output_dir = output_dir or Path("warehouse")
     now_utc = datetime.now(timezone.utc)
@@ -394,18 +418,19 @@ def build_corpus(
     active_since_date = active_cutoff.strftime("%Y-%m-%d")
 
     strata = scale_strata(total_repos)
-    seen_repo_ids: set[str] = set()
-    selected_records: list[JsonDict] = []
+    selected_records, seen_repo_ids, seed_counts = _load_seed_records(seed_manifest_path)
     api_points_used = 0
 
     for stratum in strata:
-        if stratum.target_count == 0:
+        stratum_key = (stratum.stratum_language, stratum.era_cohort)
+        remaining_target = max(0, stratum.target_count - seed_counts.get(stratum_key, 0))
+        if remaining_target == 0:
             continue
         star_thresholds = (1000, 500) if stratum.era_cohort == "2023_2026" else (1000,)
         stratum_records: list[JsonDict] = []
 
         for min_stars in star_thresholds:
-            if len(stratum_records) >= stratum.target_count:
+            if len(stratum_records) >= remaining_target:
                 break
             search_query = (
                 f"{stratum.search_qualifiers} fork:false archived:false "
@@ -413,7 +438,7 @@ def build_corpus(
             )
             cursor: str | None = None
             for _page in range(3):
-                if len(stratum_records) >= stratum.target_count:
+                if len(stratum_records) >= remaining_target:
                     break
                 data = query_fn(github_token, search_query, cursor)
                 api_points_used += _as_int(_as_dict(data.get("rateLimit")).get("cost"), 1)
@@ -427,7 +452,7 @@ def build_corpus(
                         continue
                     seen_repo_ids.add(repo_id)
                     stratum_records.append(normalize_repo_record(node, stratum, collected_at))
-                    if len(stratum_records) >= stratum.target_count:
+                    if len(stratum_records) >= remaining_target:
                         break
                 page_info = _as_dict(search_block.get("pageInfo"))
                 if not page_info.get("hasNextPage"):
@@ -452,6 +477,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     _ = parser.add_argument("--total-repos", type=int, default=300, help="Total repos to sample (default: 300).")
     _ = parser.add_argument("--output-dir", type=Path, default=Path("warehouse"), help="Output directory.")
     _ = parser.add_argument("--dry-run", action="store_true", help="Query and report counts without writing files.")
+    _ = parser.add_argument(
+        "--seed-manifest",
+        type=Path,
+        default=None,
+        help="Optional existing corpus_manifest.json to preserve and expand up to --total-repos.",
+    )
     return parser.parse_args(argv)
 
 
@@ -467,6 +498,7 @@ def main() -> int:
     total_repos = _as_int(cast(object, args.total_repos), 300)
     output_dir = cast(Path, args.output_dir)
     dry_run = bool(cast(object, args.dry_run))
+    seed_manifest = cast(Path | None, args.seed_manifest)
 
     try:
         records, api_points_used = build_corpus(
@@ -474,6 +506,7 @@ def main() -> int:
             total_repos=total_repos,
             output_dir=output_dir,
             dry_run=dry_run,
+            seed_manifest_path=seed_manifest,
         )
     except (urllib.error.URLError, RuntimeError, ValueError) as error:
         print(f"[FAIL] Corpus discovery failed: {error}", file=sys.stderr)

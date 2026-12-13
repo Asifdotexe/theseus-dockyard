@@ -53,6 +53,11 @@ jobs:
             if [ -f warehouse_prev/runs.db ]; then
               cp warehouse_prev/runs.db warehouse/runs.db
             fi
+            SEED_COUNT=$(uv run python -c "import json; print(len(json.load(open('warehouse/corpus_manifest.json'))['repos']))")
+            if [ "${{ inputs.total_repos }}" -gt "$SEED_COUNT" ]; then
+              echo "Expanding corpus from $SEED_COUNT to ${{ inputs.total_repos }} repos..."
+              uv run python scripts/build_corpus.py --total-repos "${{ inputs.total_repos }}" --seed-manifest warehouse/corpus_manifest.json
+            fi
           else
             uv run python scripts/build_corpus.py --total-repos "${{ inputs.total_repos }}"
           fi
@@ -69,6 +74,7 @@ jobs:
   scrape:
     needs: discover
     runs-on: ubuntu-latest
+    timeout-minutes: 345
     strategy:
       fail-fast: false
       matrix:
@@ -125,9 +131,11 @@ jobs:
             --workers "${{ inputs.workers }}" \
             --threads-per-worker "${{ inputs.threads_per_worker }}" \
             --timeout-sec "${{ inputs.timeout_sec }}" \
+            --max-batch-seconds 18000 \
             $EXTRA_ARGS || true
 
       - name: Upload shard outputs
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: shard-${{ matrix.shard }}
@@ -138,6 +146,7 @@ jobs:
 
   warehouse:
     needs: [discover, scrape]
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository (SHA-256)
