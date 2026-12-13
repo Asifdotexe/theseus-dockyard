@@ -1,0 +1,145 @@
+name: dockyard-scrape
+
+on:
+  workflow_dispatch:
+    inputs:
+      total_repos:
+        description: "Total repositories to sample"
+        required: true
+        default: "300"
+      workers:
+        description: "Parallel worker processes per runner"
+        required: true
+        default: "2"
+      threads_per_worker:
+        description: "RAYON_NUM_THREADS per worker"
+        required: true
+        default: "2"
+      timeout_sec:
+        description: "Per-repo timeout in seconds"
+        required: true
+        default: "900"
+
+jobs:
+  discover:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository (SHA-256)
+        run: |
+          BRANCH="${{ github.ref_name }}"
+          git clone --depth=1 --branch "$BRANCH" "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" .
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install Python dependencies
+        run: uv sync
+
+      - name: Build stratified corpus manifest
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: uv run python scripts/build_corpus.py --total-repos "${{ inputs.total_repos }}"
+
+      - name: Upload corpus manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: corpus-manifest
+          path: |
+            warehouse/corpus_manifest.json
+            warehouse/repos_metadata.parquet
+
+  scrape:
+    needs: discover
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    steps:
+      - name: Checkout repository (SHA-256)
+        run: |
+          BRANCH="${{ github.ref_name }}"
+          git clone --depth=1 --branch "$BRANCH" "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" .
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install dependencies & build theseus-engine
+        run: |
+          uv sync
+          cargo build --release --manifest-path engine/Cargo.toml
+
+      - name: Download corpus manifest
+        uses: actions/download-artifact@v4
+        with:
+          name: corpus-manifest
+          path: warehouse
+
+      - name: Run shard scrape
+        run: |
+          uv run python scripts/run_batch.py \
+            --shard-index ${{ matrix.shard }} \
+            --num-shards 10 \
+            --workers "${{ inputs.workers }}" \
+            --threads-per-worker "${{ inputs.threads_per_worker }}" \
+            --timeout-sec "${{ inputs.timeout_sec }}" || true
+
+      - name: Upload shard outputs
+        uses: actions/upload-artifact@v4
+        with:
+          name: shard-${{ matrix.shard }}
+          path: |
+            warehouse/raw/
+            warehouse/state/
+            warehouse/runs.db
+
+  warehouse:
+    needs: [discover, scrape]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository (SHA-256)
+        run: |
+          BRANCH="${{ github.ref_name }}"
+          git clone --depth=1 --branch "$BRANCH" "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" .
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install Python dependencies
+        run: uv sync
+
+      - name: Download manifest and shard artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts_tmp
+
+      - name: Merge shards, build Parquet warehouse & audit
+        run: |
+          mkdir -p warehouse/raw warehouse/state
+          cp artifacts_tmp/corpus-manifest/* warehouse/
+          for d in artifacts_tmp/shard-*; do
+            [ -d "$d/raw" ] && cp -n "$d"/raw/* warehouse/raw/ || true
+            [ -d "$d/state" ] && cp -n "$d"/state/* warehouse/state/ || true
+          done
+          uv run python -c "from pathlib import Path; from scripts.audit_warehouse import merge_shard_dbs; merge_shard_dbs(sorted(Path('artifacts_tmp').glob('shard-*/runs.db')), Path('warehouse/runs.db'))"
+          uv run python scripts/build_warehouse.py
+          uv run python scripts/audit_warehouse.py --report-out warehouse/audit_report.md --allow-partial
+
+      - name: Upload consolidated Parquet warehouse
+        uses: actions/upload-artifact@v4
+        with:
+          name: warehouse-parquet
+          path: |
+            warehouse/*.parquet
+            warehouse/runs.db
+            warehouse/corpus_manifest.json
+            warehouse/audit_report.md

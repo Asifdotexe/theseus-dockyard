@@ -32,6 +32,10 @@ scrape:
 warehouse:
     uv run python scripts/build_warehouse.py
 
+# Audit scrape completion rate, failure reasons, and bulk-event spikes
+audit:
+    uv run python scripts/audit_warehouse.py --report-out warehouse/audit_report.md
+
 # Format and lint Python and Rust code
 lint:
     uv run ruff check scripts tests
