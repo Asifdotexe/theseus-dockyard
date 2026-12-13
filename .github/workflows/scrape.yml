@@ -10,15 +10,19 @@ on:
       workers:
         description: "Parallel worker processes per runner"
         required: true
-        default: "2"
+        default: "1"
       threads_per_worker:
         description: "RAYON_NUM_THREADS per worker"
         required: true
-        default: "2"
+        default: "4"
       timeout_sec:
         description: "Per-repo timeout in seconds"
         required: true
-        default: "900"
+        default: "2400"
+      resume_run_id:
+        description: "Optional prior scrape.yml run ID to resume (skips completed repos, retries failed)"
+        required: false
+        default: ""
 
 jobs:
   discover:
@@ -37,10 +41,21 @@ jobs:
       - name: Install Python dependencies
         run: uv sync
 
-      - name: Build stratified corpus manifest
+      - name: Build or restore stratified corpus manifest
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: uv run python scripts/build_corpus.py --total-repos "${{ inputs.total_repos }}"
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -n "${{ inputs.resume_run_id }}" ]; then
+            echo "Resuming corpus from run ${{ inputs.resume_run_id }}..."
+            gh run download "${{ inputs.resume_run_id }}" --repo "${{ github.repository }}" -n corpus-manifest -D warehouse
+            gh run download "${{ inputs.resume_run_id }}" --repo "${{ github.repository }}" -n warehouse-parquet -D warehouse_prev || true
+            if [ -f warehouse_prev/runs.db ]; then
+              cp warehouse_prev/runs.db warehouse/runs.db
+            fi
+          else
+            uv run python scripts/build_corpus.py --total-repos "${{ inputs.total_repos }}"
+          fi
 
       - name: Upload corpus manifest
         uses: actions/upload-artifact@v4
@@ -49,6 +64,7 @@ jobs:
           path: |
             warehouse/corpus_manifest.json
             warehouse/repos_metadata.parquet
+            warehouse/runs.db
 
   scrape:
     needs: discover
@@ -56,7 +72,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
     steps:
       - name: Checkout repository (SHA-256)
         run: |
@@ -82,14 +98,34 @@ jobs:
           name: corpus-manifest
           path: warehouse
 
+      - name: Restore prior shard state (if resuming)
+        if: inputs.resume_run_id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "${{ inputs.resume_run_id }}" --repo "${{ github.repository }}" -n "shard-${{ matrix.shard }}" -D warehouse_shard_prev || true
+          if [ -d warehouse_shard_prev/raw ]; then
+            mkdir -p warehouse/raw
+            cp -rn warehouse_shard_prev/raw/* warehouse/raw/ || true
+          fi
+          if [ -d warehouse_shard_prev/state ]; then
+            mkdir -p warehouse/state
+            cp -rn warehouse_shard_prev/state/* warehouse/state/ || true
+          fi
+
       - name: Run shard scrape
         run: |
+          EXTRA_ARGS=""
+          if [ -n "${{ inputs.resume_run_id }}" ]; then
+            EXTRA_ARGS="--retry-failed"
+          fi
           uv run python scripts/run_batch.py \
             --shard-index ${{ matrix.shard }} \
-            --num-shards 10 \
+            --num-shards 20 \
             --workers "${{ inputs.workers }}" \
             --threads-per-worker "${{ inputs.threads_per_worker }}" \
-            --timeout-sec "${{ inputs.timeout_sec }}" || true
+            --timeout-sec "${{ inputs.timeout_sec }}" \
+            $EXTRA_ARGS || true
 
       - name: Upload shard outputs
         uses: actions/upload-artifact@v4
@@ -122,17 +158,33 @@ jobs:
         with:
           path: artifacts_tmp
 
-      - name: Merge shards, build Parquet warehouse & audit
+      - name: Download prior shard artifacts (if resuming)
+        if: inputs.resume_run_id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p prev_artifacts
+          gh run download "${{ inputs.resume_run_id }}" --repo "${{ github.repository }}" -p "shard-*" -D prev_artifacts || true
+
+      - name: Merge shards, build Parquet warehouse, audit & analyze
         run: |
           mkdir -p warehouse/raw warehouse/state
-          cp artifacts_tmp/corpus-manifest/* warehouse/
+          cp artifacts_tmp/corpus-manifest/corpus_manifest.json warehouse/
+          cp artifacts_tmp/corpus-manifest/repos_metadata.parquet warehouse/
+          if [ -d prev_artifacts ]; then
+            for d in prev_artifacts/shard-*; do
+              [ -d "$d/raw" ] && cp -rn "$d"/raw/* warehouse/raw/ || true
+              [ -d "$d/state" ] && cp -rn "$d"/state/* warehouse/state/ || true
+            done
+          fi
           for d in artifacts_tmp/shard-*; do
-            [ -d "$d/raw" ] && cp -n "$d"/raw/* warehouse/raw/ || true
-            [ -d "$d/state" ] && cp -n "$d"/state/* warehouse/state/ || true
+            [ -d "$d/raw" ] && cp -rf "$d"/raw/* warehouse/raw/ || true
+            [ -d "$d/state" ] && cp -rf "$d"/state/* warehouse/state/ || true
           done
-          uv run python -c "from pathlib import Path; from scripts.audit_warehouse import merge_shard_dbs; merge_shard_dbs(sorted(Path('artifacts_tmp').glob('shard-*/runs.db')), Path('warehouse/runs.db'))"
+          uv run python -c "from pathlib import Path; from scripts.audit_warehouse import merge_shard_dbs; dbs = sorted(Path('prev_artifacts').glob('shard-*/runs.db')) if Path('prev_artifacts').exists() else []; dbs += sorted(Path('artifacts_tmp').glob('shard-*/runs.db')); merge_shard_dbs(dbs, Path('warehouse/runs.db'))"
           uv run python scripts/build_warehouse.py
           uv run python scripts/audit_warehouse.py --report-out warehouse/audit_report.md --allow-partial
+          uv run python scripts/analyze_entropy.py
 
       - name: Upload consolidated Parquet warehouse
         uses: actions/upload-artifact@v4
@@ -143,3 +195,4 @@ jobs:
             warehouse/runs.db
             warehouse/corpus_manifest.json
             warehouse/audit_report.md
+            warehouse/entropy_analysis.json
