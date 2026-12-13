@@ -110,16 +110,6 @@ def init_runs_db(db_path: Path, jobs: list[RepoJob], retry_failed: bool) -> list
             )
             """
         )
-        # Crash recovery: any job left in cloning/running was interrupted mid-flight
-        _ = connection.execute(
-            "UPDATE repo_runs SET status = 'pending', updated_at = ? WHERE status IN ('cloning', 'running')",
-            (now_iso,),
-        )
-        if retry_failed:
-            _ = connection.execute(
-                "UPDATE repo_runs SET status = 'pending', error_msg = NULL, updated_at = ? WHERE status = 'failed'",
-                (now_iso,),
-            )
         _ = connection.executemany(
             """
             INSERT OR IGNORE INTO repo_runs (repo_id, status, duration_sec, error_msg, last_snapshot, updated_at)
@@ -127,9 +117,29 @@ def init_runs_db(db_path: Path, jobs: list[RepoJob], retry_failed: bool) -> list
             """,
             [(job.repo_id, now_iso) for job in jobs],
         )
+        if not jobs:
+            return []
+
+        job_ids = [job.repo_id for job in jobs]
+        placeholders = ", ".join("?" for _ in job_ids)
+        # Crash recovery: scope resets strictly to this shard's jobs so other shards' rows stay intact
+        _ = connection.execute(
+            f"UPDATE repo_runs SET status = 'pending', updated_at = ? "
+            f"WHERE repo_id IN ({placeholders}) AND status IN ('cloning', 'running')",
+            [now_iso, *job_ids],
+        )
+        if retry_failed:
+            _ = connection.execute(
+                f"UPDATE repo_runs SET status = 'pending', error_msg = NULL, updated_at = ? "
+                f"WHERE repo_id IN ({placeholders}) AND status = 'failed'",
+                [now_iso, *job_ids],
+            )
         rows = cast(
             list[tuple[str]],
-            connection.execute("SELECT repo_id FROM repo_runs WHERE status = 'pending'").fetchall(),
+            connection.execute(
+                f"SELECT repo_id FROM repo_runs WHERE repo_id IN ({placeholders}) AND status = 'pending'",
+                job_ids,
+            ).fetchall(),
         )
 
     pending_ids = {row[0] for row in rows}

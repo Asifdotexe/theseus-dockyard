@@ -73,8 +73,24 @@ def merge_shard_dbs(shard_dbs: list[Path], target_db: Path) -> None:
                         "SELECT repo_id, status, duration_sec, error_msg, last_snapshot, updated_at FROM repo_runs"
                     ).fetchall(),
                 )
+            status_rank_new = (
+                "CASE excluded.status "
+                "WHEN 'completed' THEN 3 "
+                "WHEN 'failed' THEN 2 "
+                "WHEN 'running' THEN 1 "
+                "WHEN 'cloning' THEN 1 "
+                "ELSE 0 END"
+            )
+            status_rank_old = (
+                "CASE repo_runs.status "
+                "WHEN 'completed' THEN 3 "
+                "WHEN 'failed' THEN 2 "
+                "WHEN 'running' THEN 1 "
+                "WHEN 'cloning' THEN 1 "
+                "ELSE 0 END"
+            )
             _ = dst_conn.executemany(
-                """
+                f"""
                 INSERT INTO repo_runs VALUES (?, ?, ?, ?, ?, ?)
                 ON CONFLICT(repo_id) DO UPDATE SET
                     status = excluded.status,
@@ -82,7 +98,8 @@ def merge_shard_dbs(shard_dbs: list[Path], target_db: Path) -> None:
                     error_msg = excluded.error_msg,
                     last_snapshot = excluded.last_snapshot,
                     updated_at = excluded.updated_at
-                WHERE repo_runs.status != 'completed' OR excluded.status = 'completed'
+                WHERE ({status_rank_new}) > ({status_rank_old})
+                   OR (({status_rank_new}) = ({status_rank_old}) AND excluded.updated_at >= repo_runs.updated_at)
                 """,
                 rows,
             )

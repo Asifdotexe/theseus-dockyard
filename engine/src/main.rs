@@ -667,18 +667,32 @@ fn run_snapshots(
             }
         }
 
-        if let Some(parent) = args.state.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        if let Ok(state_file) = File::create(&args.state) {
-            let state = StateData {
-                commit_hash: commit_oid.to_string(),
-                file_compositions: file_compositions.clone(),
-            };
-            let _ = serde_json::to_writer(BufWriter::new(state_file), &state);
-        }
+        let _ = out_file.flush();
+        let _ = activity_file.flush();
+        let _ = deps_file.flush();
+        save_state_atomic(&args.state, &commit_oid.to_string(), file_compositions);
         prev_tree_oid = Some(curr_tree.id());
         prev_commit_oid = Some(*commit_oid);
+    }
+}
+
+fn save_state_atomic(state_path: &Path, commit_hash: &str, file_compositions: &FileCompositions) {
+    if let Some(parent) = state_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let tmp_path = state_path.with_extension("json.tmp");
+    let Ok(state_file) = File::create(&tmp_path) else {
+        return;
+    };
+    let state = StateData {
+        commit_hash: commit_hash.to_string(),
+        file_compositions: file_compositions.clone(),
+    };
+    let mut writer = BufWriter::new(state_file);
+    if serde_json::to_writer(&mut writer, &state).is_ok() && writer.flush().is_ok() {
+        let _ = fs::rename(&tmp_path, state_path);
+    } else {
+        let _ = fs::remove_file(&tmp_path);
     }
 }
 
@@ -944,5 +958,24 @@ mod tests {
             serde_json::from_str(&serde_json::to_string(&fossils).unwrap()).unwrap();
         assert_eq!(deserialized.genesis.file, "README.md");
         assert_eq!(deserialized.survivor.view_commit, "main");
+    }
+
+    #[test]
+    fn test_save_state_atomic_writes_cleanly_without_leaving_temp() {
+        let dir = std::env::temp_dir().join("theseus_atomic_state_test");
+        let _ = fs::remove_dir_all(&dir);
+        let state_path = dir.join("repo_state.json");
+        let comps = HashMap::from([(
+            "src/main.rs".to_string(),
+            HashMap::from([("2025".to_string(), 42)]),
+        )]);
+        save_state_atomic(&state_path, "deadbeef", &comps);
+        assert!(state_path.exists());
+        assert!(!state_path.with_extension("json.tmp").exists());
+        let loaded: StateData =
+            serde_json::from_reader(BufReader::new(File::open(&state_path).unwrap())).unwrap();
+        assert_eq!(loaded.commit_hash, "deadbeef");
+        assert_eq!(loaded.file_compositions["src/main.rs"]["2025"], 42);
+        let _ = fs::remove_dir_all(&dir);
     }
 }
