@@ -28,6 +28,10 @@ corpus:
 scrape:
     uv run python scripts/run_batch.py
 
+# Consolidate raw JSONL outputs into Zstd Parquet warehouse tables
+warehouse:
+    uv run python scripts/build_warehouse.py
+
 # Format and lint Python and Rust code
 lint:
     uv run ruff check scripts tests
