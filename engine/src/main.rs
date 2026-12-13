@@ -91,6 +91,8 @@ struct StateData {
 struct Fossil {
     timestamp: i64,
     file: String,
+    #[serde(default)]
+    file_category: FileCategory,
     content: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     content_notice: Option<String>,
@@ -339,9 +341,11 @@ fn find_genesis_fossil(repo: &Repository) -> Result<Fossil, git2::Error> {
                 && let Some((idx, line)) =
                     text.lines().enumerate().find(|(_, l)| !l.trim().is_empty())
             {
+                let file_category = classify_file(&file_path).0;
                 return Ok(Fossil {
                     timestamp: author_time,
                     file: file_path,
+                    file_category,
                     content: line.trim().to_string(),
                     content_notice: None,
                     year: format_year(author_time),
@@ -765,6 +769,7 @@ fn extract_and_save_fossils(
         .map(|oldest| Fossil {
             timestamp: oldest.timestamp,
             file: oldest.file.clone(),
+            file_category: classify_file(&oldest.file).0,
             content: oldest.content.clone(),
             content_notice: None,
             year: oldest.year.clone(),
@@ -915,6 +920,7 @@ mod tests {
             genesis: Fossil {
                 timestamp: 1600000000,
                 file: "README.md".to_string(),
+                file_category: FileCategory::Docs,
                 content: "# Title".to_string(),
                 content_notice: None,
                 year: "2020".to_string(),
@@ -925,6 +931,7 @@ mod tests {
             survivor: Fossil {
                 timestamp: 1650000000,
                 file: "src/main.rs".to_string(),
+                file_category: FileCategory::Source,
                 content: "fn main() {}".to_string(),
                 content_notice: None,
                 year: "2022".to_string(),

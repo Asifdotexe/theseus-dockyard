@@ -210,16 +210,64 @@ fn end_to_end_monthly_telemetry_reprocess_and_license() {
     assert_eq!(acts[2]["bot_commits_in_month"], 1);
     assert_eq!(acts[2]["is_bulk_event_suspected"], true);
 
-    // MIT repo keeps fossil content without notice
+    // MIT repo keeps fossil content without notice and includes file_category per spec §3C
     let fossils_mit: Value = serde_json::from_str(&fs::read_to_string(&fossils).unwrap()).unwrap();
     assert_eq!(fossils_mit["genesis"]["file"], "src/main.rs");
+    assert_eq!(fossils_mit["genesis"]["file_category"], "source");
     assert_eq!(fossils_mit["genesis"]["content"], "fn a1() {}");
     assert!(fossils_mit["genesis"].get("content_notice").is_none());
     assert_eq!(fossils_mit["survivor"]["file"], "src/main.rs");
+    assert_eq!(fossils_mit["survivor"]["file_category"], "source");
     assert_eq!(fossils_mit["survivor"]["content"], "fn a1() {}");
+
+    // Schema-contract check against 01-DATA_MODEL_AND_BLAME_CAPTURE.md §3A-3D
+    for key in [
+        "snapshot_date",
+        "commit_hash",
+        "commit_timestamp",
+        "buckets",
+    ] {
+        assert!(snaps[0].get(key).is_some(), "missing snapshot key {key}");
+    }
+    for key in [
+        "file_category",
+        "language",
+        "author_year",
+        "line_count",
+        "file_count",
+    ] {
+        assert!(
+            snaps[0]["buckets"][0].get(key).is_some(),
+            "missing bucket key {key}"
+        );
+    }
+    for key in [
+        "snapshot_date",
+        "commits_in_month",
+        "unique_authors_in_month",
+        "lines_added_in_month",
+        "lines_deleted_in_month",
+        "files_changed_from_prev",
+        "max_single_commit_files",
+        "is_bulk_event_suspected",
+        "bot_commits_in_month",
+    ] {
+        assert!(acts[0].get(key).is_some(), "missing activity key {key}");
+    }
 
     // 2. --reprocess last, --reprocess 2024-03, and --reprocess all preserve 1:1 lockstep
     let deps_rows = read_jsonl(&deps_out);
+    for key in [
+        "snapshot_date",
+        "commit_hash",
+        "ecosystem",
+        "manifest_path",
+        "package",
+        "version_spec",
+        "dep_kind",
+    ] {
+        assert!(deps_rows[0].get(key).is_some(), "missing deps key {key}");
+    }
     assert!(
         deps_rows
             .iter()

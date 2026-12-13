@@ -2,6 +2,7 @@
 name = "theseus-engine"
 version = "0.1.0"
 edition = "2024"
+authors = ["Asif Sayyed <hello@sayyedasif.com>"]
 
 [dependencies]
 chrono = "0.4.45"
