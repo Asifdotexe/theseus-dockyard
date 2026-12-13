@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum FileCategory {
     Source,
@@ -9,6 +11,7 @@ pub enum FileCategory {
     ConfigCi,
     GeneratedLockfile,
     Vendor,
+    #[default]
     Other,
 }
 

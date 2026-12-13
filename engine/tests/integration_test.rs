@@ -122,6 +122,10 @@ fn end_to_end_monthly_telemetry_reprocess_and_license() {
                 "license.md",
                 "MIT License\nPermission is hereby granted, free of charge",
             ),
+            (
+                "pyproject.toml",
+                "[project]\ndependencies = [\"pandas>=2.0\"]\n",
+            ),
             ("Cargo.lock", "[[package]]\nname = \"demo\"\n"),
             ("CHANGELOG.md", "# Changelog\n- init\n"),
             ("src/main.rs", "fn a1() {}\nfn a2() {}\n"),
@@ -144,7 +148,13 @@ fn end_to_end_monthly_telemetry_reprocess_and_license() {
     // 2025-01-15: bot commit + human commit in same month -> bulk touch (>30% of source files)
     commit_as(
         &repo,
-        &[("tests/test_a.py", "def test_ok():\n    assert True\n")],
+        &[
+            ("tests/test_a.py", "def test_ok():\n    assert True\n"),
+            (
+                "pyproject.toml",
+                "[project]\ndependencies = [\"polars>=1.0\"]\n",
+            ),
+        ],
         1736899200,
         "dependabot[bot]",
         "dependabot[bot]@users.noreply.github.com",
@@ -166,6 +176,7 @@ fn end_to_end_monthly_telemetry_reprocess_and_license() {
     let state = tmp.0.join("out/state.json");
     let fossils = tmp.0.join("out/fossils.json");
     let activity = tmp.0.join("out/activity.jsonl");
+    let deps_out = tmp.0.join("out/history.jsonl.deps.jsonl");
 
     // 1. Default monthly run on MIT repo
     run_engine_args(&repo_dir, &out, &state, &fossils, &activity, &[]);
@@ -199,15 +210,80 @@ fn end_to_end_monthly_telemetry_reprocess_and_license() {
     assert_eq!(acts[2]["bot_commits_in_month"], 1);
     assert_eq!(acts[2]["is_bulk_event_suspected"], true);
 
-    // MIT repo keeps fossil content without notice
+    // MIT repo keeps fossil content without notice and includes file_category per spec §3C
     let fossils_mit: Value = serde_json::from_str(&fs::read_to_string(&fossils).unwrap()).unwrap();
     assert_eq!(fossils_mit["genesis"]["file"], "src/main.rs");
+    assert_eq!(fossils_mit["genesis"]["file_category"], "source");
     assert_eq!(fossils_mit["genesis"]["content"], "fn a1() {}");
     assert!(fossils_mit["genesis"].get("content_notice").is_none());
     assert_eq!(fossils_mit["survivor"]["file"], "src/main.rs");
+    assert_eq!(fossils_mit["survivor"]["file_category"], "source");
     assert_eq!(fossils_mit["survivor"]["content"], "fn a1() {}");
 
+    // Schema-contract check against 01-DATA_MODEL_AND_BLAME_CAPTURE.md §3A-3D
+    for key in [
+        "snapshot_date",
+        "commit_hash",
+        "commit_timestamp",
+        "buckets",
+    ] {
+        assert!(snaps[0].get(key).is_some(), "missing snapshot key {key}");
+    }
+    for key in [
+        "file_category",
+        "language",
+        "author_year",
+        "line_count",
+        "file_count",
+    ] {
+        assert!(
+            snaps[0]["buckets"][0].get(key).is_some(),
+            "missing bucket key {key}"
+        );
+    }
+    for key in [
+        "snapshot_date",
+        "commits_in_month",
+        "unique_authors_in_month",
+        "lines_added_in_month",
+        "lines_deleted_in_month",
+        "files_changed_from_prev",
+        "max_single_commit_files",
+        "is_bulk_event_suspected",
+        "bot_commits_in_month",
+    ] {
+        assert!(acts[0].get(key).is_some(), "missing activity key {key}");
+    }
+
     // 2. --reprocess last, --reprocess 2024-03, and --reprocess all preserve 1:1 lockstep
+    let deps_rows = read_jsonl(&deps_out);
+    for key in [
+        "snapshot_date",
+        "commit_hash",
+        "ecosystem",
+        "manifest_path",
+        "package",
+        "version_spec",
+        "dep_kind",
+    ] {
+        assert!(deps_rows[0].get(key).is_some(), "missing deps key {key}");
+    }
+    assert!(
+        deps_rows
+            .iter()
+            .any(|d| d["snapshot_date"] == "2024-02" && d["package"] == "pandas")
+    );
+    assert!(
+        !deps_rows
+            .iter()
+            .any(|d| d["snapshot_date"] == "2025-01" && d["package"] == "pandas")
+    );
+    assert!(
+        deps_rows
+            .iter()
+            .any(|d| d["snapshot_date"] == "2025-01" && d["package"] == "polars")
+    );
+
     for mode in ["last", "2024-03", "all"] {
         run_engine_args(
             &repo_dir,
@@ -219,6 +295,7 @@ fn end_to_end_monthly_telemetry_reprocess_and_license() {
         );
         assert_eq!(read_jsonl(&out), snaps);
         assert_eq!(read_jsonl(&activity), acts);
+        assert_eq!(read_jsonl(&deps_out), deps_rows);
     }
 
     // 2b. Merge commit in 2025-02 must NOT double-count branch insertions

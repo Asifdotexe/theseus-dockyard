@@ -3,6 +3,9 @@ name = "theseus-dockyard"
 version = "0.1.0"
 description = "High-throughput empirical software entropy observatory and corpus pipeline."
 readme = "README.md"
+authors = [
+    { name = "Asif Sayyed", email = "hello@sayyedasif.com" },
+]
 requires-python = ">=3.12"
 dependencies = [
     "duckdb>=1.2.0",
