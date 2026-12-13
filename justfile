@@ -36,6 +36,10 @@ warehouse:
 audit:
     uv run python scripts/audit_warehouse.py --report-out warehouse/audit_report.md
 
+# Compute survival curves, code half-life, and era comparisons
+analyze:
+    uv run python scripts/analyze_entropy.py
+
 # Format and lint Python and Rust code
 lint:
     uv run ruff check scripts tests
