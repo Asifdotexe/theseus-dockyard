@@ -1,0 +1,440 @@
+"""Parallel, resumable worker orchestrator for running theseus-engine across the corpus."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import sqlite3
+import stat
+import subprocess
+import sys
+import time
+from collections.abc import Callable
+from concurrent.futures import Future, ProcessPoolExecutor, as_completed
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import cast
+
+import zstandard as zstd
+
+JsonDict = dict[str, object]
+
+DEFAULT_ENGINE_EXE = "theseus-engine.exe" if os.name == "nt" else "theseus-engine"
+
+
+@dataclass(frozen=True)
+class RepoJob:
+    """Work item describing a single repository to clone and analyze."""
+
+    repo_id: str
+    url: str
+    spdx_id: str
+
+
+@dataclass(frozen=True)
+class RepoResult:
+    """Outcome returned by a worker process after running a repository job."""
+
+    repo_id: str
+    status: str
+    duration_sec: float
+    error_msg: str | None
+    last_snapshot: str | None
+
+
+def repo_slug(repo_id: str) -> str:
+    """Convert ``owner/name`` into a filesystem-safe slug.
+
+    :param repo_id: Canonical repository identifier.
+    """
+    return repo_id.replace("/", "__").replace("\\", "__")
+
+
+def default_engine_path() -> Path:
+    """Return the default path to the compiled ``theseus-engine`` release binary."""
+    return Path("engine/target/release") / DEFAULT_ENGINE_EXE
+
+
+def _as_str(value: object, default: str = "") -> str:
+    return value if isinstance(value, str) else default
+
+
+def load_manifest_jobs(manifest_path: Path, limit: int | None = None) -> list[RepoJob]:
+    """Load repository jobs from ``corpus_manifest.json``.
+
+    :param manifest_path: Path to the corpus manifest JSON file.
+    :param limit: Optional maximum number of repositories to return.
+    """
+    payload = cast(JsonDict, json.loads(manifest_path.read_text(encoding="utf-8")))
+    raw_repos = payload.get("repos")
+    if not isinstance(raw_repos, list):
+        raise ValueError(f"Manifest {manifest_path} missing 'repos' list")
+
+    jobs: list[RepoJob] = []
+    for raw_item in cast(list[object], raw_repos):
+        if not isinstance(raw_item, dict):
+            continue
+        item = cast(JsonDict, raw_item)
+        repo_id = _as_str(item.get("repo_id"))
+        url = _as_str(item.get("url"))
+        if not repo_id or not url:
+            continue
+        jobs.append(RepoJob(repo_id=repo_id, url=url, spdx_id=_as_str(item.get("spdx_id"))))
+        if limit is not None and len(jobs) >= limit:
+            break
+    return jobs
+
+
+def init_runs_db(db_path: Path, jobs: list[RepoJob], retry_failed: bool) -> list[RepoJob]:
+    """Initialize SQLite checkpoint DB, recover interrupted runs, and return pending jobs.
+
+    :param db_path: Path to ``warehouse/runs.db``.
+    :param jobs: Full list of manifest repository jobs.
+    :param retry_failed: When ``True``, reset previously failed jobs to ``pending``.
+    """
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with sqlite3.connect(db_path) as connection:
+        _ = connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS repo_runs (
+                repo_id TEXT PRIMARY KEY,
+                status TEXT NOT NULL,
+                duration_sec REAL,
+                error_msg TEXT,
+                last_snapshot TEXT,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        # Crash recovery: any job left in cloning/running was interrupted mid-flight
+        _ = connection.execute(
+            "UPDATE repo_runs SET status = 'pending', updated_at = ? WHERE status IN ('cloning', 'running')",
+            (now_iso,),
+        )
+        if retry_failed:
+            _ = connection.execute(
+                "UPDATE repo_runs SET status = 'pending', error_msg = NULL, updated_at = ? WHERE status = 'failed'",
+                (now_iso,),
+            )
+        _ = connection.executemany(
+            """
+            INSERT OR IGNORE INTO repo_runs (repo_id, status, duration_sec, error_msg, last_snapshot, updated_at)
+            VALUES (?, 'pending', NULL, NULL, NULL, ?)
+            """,
+            [(job.repo_id, now_iso) for job in jobs],
+        )
+        rows = cast(
+            list[tuple[str]],
+            connection.execute("SELECT repo_id FROM repo_runs WHERE status = 'pending'").fetchall(),
+        )
+
+    pending_ids = {row[0] for row in rows}
+    return [job for job in jobs if job.repo_id in pending_ids]
+
+
+def update_run_status(db_path: Path, result: RepoResult) -> None:
+    """Persist a completed or failed repository run result to SQLite.
+
+    :param db_path: Path to ``warehouse/runs.db``.
+    :param result: Completed or failed ``RepoResult`` from a worker.
+    """
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with sqlite3.connect(db_path) as connection:
+        _ = connection.execute(
+            """
+            UPDATE repo_runs
+            SET status = ?, duration_sec = ?, error_msg = ?, last_snapshot = ?, updated_at = ?
+            WHERE repo_id = ?
+            """,
+            (result.status, result.duration_sec, result.error_msg, result.last_snapshot, now_iso, result.repo_id),
+        )
+
+
+def mark_in_progress(db_path: Path, repo_id: str, status: str) -> None:
+    """Mark a repository as ``running`` in SQLite before dispatching to a worker.
+
+    :param db_path: Path to ``warehouse/runs.db``.
+    :param repo_id: Canonical repository identifier.
+    :param status: New status string (for example ``"running"``).
+    """
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with sqlite3.connect(db_path) as connection:
+        _ = connection.execute(
+            "UPDATE repo_runs SET status = ?, updated_at = ? WHERE repo_id = ?",
+            (status, now_iso, repo_id),
+        )
+
+
+def decompress_zst_to_file(zst_path: Path, dest_path: Path) -> None:
+    """Decompress a ``.json.zst`` state archive to ``dest_path``.
+
+    :param zst_path: Compressed ``.json.zst`` source path.
+    :param dest_path: Uncompressed JSON destination path.
+    """
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    decompressor = zstd.ZstdDecompressor()
+    with zst_path.open("rb") as src, dest_path.open("wb") as dst:
+        _ = decompressor.copy_stream(src, dst)
+
+
+def compress_file_to_zst(src_path: Path, zst_path: Path) -> None:
+    """Compress a JSON state file into a ``.json.zst`` archive.
+
+    :param src_path: Uncompressed JSON source path.
+    :param zst_path: Compressed ``.json.zst`` destination path.
+    """
+    zst_path.parent.mkdir(parents=True, exist_ok=True)
+    compressor = zstd.ZstdCompressor(level=3)
+    src_size = src_path.stat().st_size
+    with src_path.open("rb") as src, zst_path.open("wb") as dst:
+        _ = compressor.copy_stream(src, dst, size=src_size)
+
+
+def _read_last_snapshot_date(history_jsonl: Path) -> str | None:
+    if not history_jsonl.exists():
+        return None
+    last_date: str | None = None
+    for raw_line in history_jsonl.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        parsed = cast(JsonDict, json.loads(line))
+        snapshot_date = parsed.get("snapshot_date")
+        if isinstance(snapshot_date, str):
+            last_date = snapshot_date
+    return last_date
+
+
+def _handle_remove_readonly(func: Callable[[str], object], path: str, _exc: BaseException) -> None:
+    os.chmod(path, stat.S_IWRITE)
+    _ = func(path)
+
+
+def _cleanup_path(path: Path) -> None:
+    if path.is_dir():
+        shutil.rmtree(path, onexc=_handle_remove_readonly)
+    elif path.exists():
+        os.chmod(path, stat.S_IWRITE)
+        path.unlink(missing_ok=True)
+
+
+def process_single_repo(
+    job: RepoJob,
+    scratch_dir: Path,
+    raw_dir: Path,
+    state_dir: Path,
+    engine_bin: Path,
+    threads_per_worker: int,
+    timeout_sec: int,
+) -> RepoResult:
+    """Clone one repo ephemerally, run ``theseus-engine``, compress state, and clean up.
+
+    :param job: Repository job definition.
+    :param scratch_dir: Ephemeral scratch directory for bare clones and temp state.
+    :param raw_dir: Output directory for per-repo JSONL/JSON files.
+    :param state_dir: Output directory for compressed ``.json.zst`` state archives.
+    :param engine_bin: Path to compiled ``theseus-engine`` binary.
+    :param threads_per_worker: ``RAYON_NUM_THREADS`` value passed to ``theseus-engine``.
+    :param timeout_sec: Maximum seconds allowed across clone + engine execution.
+    """
+    start_time = time.monotonic()
+    slug = repo_slug(job.repo_id)
+    clone_dir = scratch_dir / f"{slug}.git"
+    temp_state_path = scratch_dir / f"{slug}_state.json"
+    compressed_state_path = state_dir / f"{slug}_state.json.zst"
+
+    history_path = raw_dir / f"{slug}_history.jsonl"
+    activity_path = raw_dir / f"{slug}_activity.jsonl"
+    deps_path = raw_dir / f"{slug}_deps.jsonl"
+    fossils_path = raw_dir / f"{slug}_fossils.json"
+
+    try:
+        _cleanup_path(clone_dir)
+        _cleanup_path(temp_state_path)
+        scratch_dir.mkdir(parents=True, exist_ok=True)
+        raw_dir.mkdir(parents=True, exist_ok=True)
+
+        if compressed_state_path.exists():
+            decompress_zst_to_file(compressed_state_path, temp_state_path)
+
+        clone_res = subprocess.run(
+            ["git", "clone", "--bare", "--single-branch", job.url, str(clone_dir)],
+            capture_output=True,
+            text=True,
+            timeout=timeout_sec,
+        )
+        if clone_res.returncode != 0:
+            err = (clone_res.stderr or clone_res.stdout or "git clone failed").strip()[-500:]
+            return RepoResult(job.repo_id, "failed", round(time.monotonic() - start_time, 2), err, None)
+
+        remaining_timeout = max(1, int(timeout_sec - (time.monotonic() - start_time)))
+        env = dict(os.environ)
+        env["RAYON_NUM_THREADS"] = str(threads_per_worker)
+
+        cmd = [
+            str(engine_bin),
+            "--repo-path",
+            str(clone_dir),
+            "--output",
+            str(history_path),
+            "--activity-output",
+            str(activity_path),
+            "--deps-output",
+            str(deps_path),
+            "--fossils",
+            str(fossils_path),
+            "--state",
+            str(temp_state_path),
+        ]
+        if job.spdx_id and job.spdx_id != "NOASSERTION":
+            cmd.extend(["--license", job.spdx_id])
+
+        engine_res = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=remaining_timeout)
+        if engine_res.returncode != 0:
+            err = (engine_res.stderr or engine_res.stdout or "theseus-engine failed").strip()[-500:]
+            return RepoResult(job.repo_id, "failed", round(time.monotonic() - start_time, 2), err, None)
+
+        if temp_state_path.exists():
+            compress_file_to_zst(temp_state_path, compressed_state_path)
+
+        last_snapshot = _read_last_snapshot_date(history_path)
+        return RepoResult(job.repo_id, "completed", round(time.monotonic() - start_time, 2), None, last_snapshot)
+    except subprocess.TimeoutExpired:
+        return RepoResult(
+            job.repo_id,
+            "failed",
+            round(time.monotonic() - start_time, 2),
+            f"Timed out after {timeout_sec}s",
+            None,
+        )
+    except OSError as os_error:
+        return RepoResult(job.repo_id, "failed", round(time.monotonic() - start_time, 2), str(os_error), None)
+    finally:
+        _cleanup_path(clone_dir)
+        _cleanup_path(temp_state_path)
+
+
+def run_batch(
+    manifest_path: Path | None = None,
+    output_dir: Path | None = None,
+    scratch_dir: Path | None = None,
+    engine_bin: Path | None = None,
+    workers: int = 4,
+    threads_per_worker: int = 2,
+    timeout_sec: int = 900,
+    limit: int | None = None,
+    retry_failed: bool = False,
+) -> tuple[int, int]:
+    """Run ``theseus-engine`` in parallel across pending corpus repositories.
+
+    :param manifest_path: Path to ``corpus_manifest.json``.
+    :param output_dir: Root warehouse directory for ``raw/``, ``state/``, and ``runs.db``.
+    :param scratch_dir: Ephemeral scratch directory for bare clones.
+    :param engine_bin: Path to compiled ``theseus-engine`` binary.
+    :param workers: Number of concurrent worker processes.
+    :param threads_per_worker: ``RAYON_NUM_THREADS`` per worker process.
+    :param timeout_sec: Per-repo timeout in seconds.
+    :param limit: Optional cap on number of manifest repos to schedule.
+    :param retry_failed: Whether to re-queue previously failed repositories.
+    """
+    resolved_manifest = manifest_path or Path("warehouse/corpus_manifest.json")
+    resolved_output = output_dir or Path("warehouse")
+    resolved_scratch = scratch_dir or Path("scratch")
+    resolved_engine = (engine_bin or default_engine_path()).resolve()
+
+    if not resolved_engine.exists():
+        raise FileNotFoundError(f"theseus-engine binary not found at {resolved_engine}")
+
+    _cleanup_path(resolved_scratch)
+    resolved_scratch.mkdir(parents=True, exist_ok=True)
+
+    jobs = load_manifest_jobs(resolved_manifest, limit=limit)
+    db_path = resolved_output / "runs.db"
+    pending_jobs = init_runs_db(db_path, jobs, retry_failed=retry_failed)
+    if not pending_jobs:
+        return 0, 0
+
+    raw_dir = resolved_output / "raw"
+    state_dir = resolved_output / "state"
+    completed_count = 0
+    failed_count = 0
+
+    with ProcessPoolExecutor(max_workers=workers) as pool:
+        future_to_id: dict[Future[RepoResult], str] = {}
+        for job in pending_jobs:
+            mark_in_progress(db_path, job.repo_id, "running")
+            future = pool.submit(
+                process_single_repo,
+                job,
+                resolved_scratch,
+                raw_dir,
+                state_dir,
+                resolved_engine,
+                threads_per_worker,
+                timeout_sec,
+            )
+            future_to_id[future] = job.repo_id
+
+        for future in as_completed(future_to_id):
+            repo_id = future_to_id[future]
+            try:
+                result = future.result()
+            except Exception as worker_err:  # noqa: BLE001
+                result = RepoResult(repo_id, "failed", 0.0, str(worker_err), None)
+            update_run_status(db_path, result)
+            if result.status == "completed":
+                completed_count += 1
+            else:
+                failed_count += 1
+
+    _cleanup_path(resolved_scratch)
+    return completed_count, failed_count
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    """Parse CLI arguments for the batch orchestrator.
+
+    :param argv: Optional argument list (defaults to ``sys.argv[1:]``).
+    """
+    parser = argparse.ArgumentParser(description="Run parallel theseus-engine scrapes with SQLite checkpointing.")
+    _ = parser.add_argument("--manifest", type=Path, default=Path("warehouse/corpus_manifest.json"))
+    _ = parser.add_argument("--output-dir", type=Path, default=Path("warehouse"))
+    _ = parser.add_argument("--scratch-dir", type=Path, default=Path("scratch"))
+    _ = parser.add_argument("--engine-bin", type=Path, default=default_engine_path())
+    _ = parser.add_argument("--workers", type=int, default=4)
+    _ = parser.add_argument("--threads-per-worker", type=int, default=2)
+    _ = parser.add_argument("--timeout-sec", type=int, default=900)
+    _ = parser.add_argument("--limit", type=int, default=None)
+    _ = parser.add_argument("--retry-failed", action="store_true")
+    return parser.parse_args(argv)
+
+
+def main() -> int:
+    """Run the parallel batch orchestrator CLI."""
+    args = parse_args()
+    try:
+        completed, failed = run_batch(
+            manifest_path=cast(Path, args.manifest),
+            output_dir=cast(Path, args.output_dir),
+            scratch_dir=cast(Path, args.scratch_dir),
+            engine_bin=cast(Path, args.engine_bin),
+            workers=cast(int, args.workers),
+            threads_per_worker=cast(int, args.threads_per_worker),
+            timeout_sec=cast(int, args.timeout_sec),
+            limit=cast(int | None, args.limit),
+            retry_failed=bool(cast(object, args.retry_failed)),
+        )
+    except (FileNotFoundError, ValueError) as error:
+        print(f"[FAIL] Batch run failed: {error}", file=sys.stderr)
+        return 1
+
+    print(f"[OK]   Batch finished: {completed} completed, {failed} failed.")
+    return 0 if failed == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
