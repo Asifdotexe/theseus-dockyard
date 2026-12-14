@@ -40,6 +40,14 @@ audit:
 analyze:
     uv run python scripts/analyze_entropy.py
 
+# Generate the 6-section Quarterly Report Markdown and ggplot charts
+report:
+    uv run python scripts/generate_report.py
+
+# Export compact deterministic JSONs for Theseus Web Observatory
+export-ui:
+    uv run python scripts/export_observatory_json.py
+
 # Run saved DuckDB analytics queries against warehouse/*.parquet
 analytics:
     uv run python -c "import duckdb, pathlib; sql=pathlib.Path('queries/analytics.sql').read_text(encoding='utf-8'); conn=duckdb.connect(); [print('\n===', q.splitlines()[0], '===\n', conn.sql(q)) for q in sql.split(';\n\n') if q.strip()]"
