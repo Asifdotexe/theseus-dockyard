@@ -227,3 +227,4 @@ warehouse/
 *.db
 *.json.zst
 engine/target/
+warehouse-stale/
