@@ -188,7 +188,7 @@ def test_build_corpus_dry_run_writes_no_files(tmp_path: Path) -> None:
 def test_seed_manifest_preserves_existing_and_fills_delta(tmp_path: Path) -> None:
     counter = 0
 
-    def fake_graphql(_token: str, query: str, _cursor: str | None) -> JsonDict:
+    def fake_graphql(_token: str, _query: str, _cursor: str | None) -> JsonDict:
         nonlocal counter
         nodes: list[JsonDict] = []
         for _ in range(30):
