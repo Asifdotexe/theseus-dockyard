@@ -40,6 +40,10 @@ audit:
 analyze:
     uv run python scripts/analyze_entropy.py
 
+# Run saved DuckDB analytics queries against warehouse/*.parquet
+analytics:
+    uv run python -c "import duckdb, pathlib; sql=pathlib.Path('queries/analytics.sql').read_text(encoding='utf-8'); conn=duckdb.connect(); [print('\n===', q.splitlines()[0], '===\n', conn.sql(q)) for q in sql.split(';\n\n') if q.strip()]"
+
 # Format and lint Python and Rust code
 lint:
     uv run ruff check scripts tests
