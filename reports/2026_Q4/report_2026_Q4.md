@@ -4,12 +4,12 @@ By Asif Sayyed ([hello@sayyedasif.com](mailto:hello@sayyedasif.com) | [GitHub](h
 
 Software rarely stands still. Like the Ship of Theseus, active open-source projects replace their own planks every month through bug fixes, refactors, and new features. This report measures how long a line of code actually survives before someone rewrites or deletes it.
 
-Tracking code lifespan helps teams tell healthy iteration apart from throwaway churn, see whether AI coding tools are speeding up rewrites, and spot which languages or project layers age fastest. This edition covers 285 repositories (223 completed, 64 partial) stratified across five language groups (Python, TypeScript/JS, Rust, Go, and C/C++/Java) and three repository creation eras (`pre_2018`, `2019_2022`, `2023_2026`) so no single ecosystem dominates the averages. Snapshots span `1972-07` to `2026-12` and cover 1530.59M source lines (3282.13M lines overall).
+Tracking code lifespan helps teams tell healthy iteration apart from throwaway churn, see whether AI coding tools are speeding up rewrites, and spot which languages or project layers age fastest. This edition covers 298 repositories (243 completed, 57 partial) stratified across five language groups (Python, TypeScript/JS, Rust, Go, and C/C++/Java) and three repository creation eras (`pre_2018`, `2019_2022`, `2023_2026`) so no single ecosystem dominates the averages. Snapshots span `1972-07` to `2026-12` and cover 1808.24M source lines (3895.95M lines overall).
 
 ## 1. Summary
 These are the top-level numbers across the dataset.
 
-Across 285 open-source repositories (1530.59M source lines), the pooled source half-life is 170.60 months (median cohort half-life: 20.04 months). Code written in 2019-2022 has a median cohort half-life of 17.02 months, compared to 6.74 months for 2023-2026 code (Mann-Whitney p = `0.0148`).
+Across 298 open-source repositories (1808.24M source lines), the pooled source half-life is 179.55 months (median cohort half-life: 20.04 months). Code written in 2019-2022 has a median cohort half-life of 17.95 months, compared to 6.74 months for 2023-2026 code (Mann-Whitney p = `0.0037`).
 
 ### How to read the tables below
 - `Series`: Number of `(repository, author_year)` code cohorts tracked in that group.
@@ -22,10 +22,10 @@ This section compares code written before widespread LLM adoption (2019-2022) ag
 
 | Cohort | Series | Pooled Half-Life (mo) | Median Cohort Half-Life (mo) | 12m Survival | 24m Survival |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| Pre-LLM (2019–2022) | 541 | N/A | 17.02 | 96.6% | 94.3% |
-| AI-Era (2023–2026) | 751 | N/A | 6.74 | 97.9% | 96.7% |
+| Pre-LLM (2019–2022) | 580 | N/A | 17.95 | 96.8% | 94.3% |
+| AI-Era (2023–2026) | 822 | N/A | 6.74 | 98.0% | 96.9% |
 
-Among cohorts that already crossed the 50% mark, 2023-2026 code hit half-life in 6.74 months compared to 17.02 months for 2019-2022 code (p = `0.0148`). Pooled averages stay above 50% because many newer repositories are still growing.
+Among cohorts that already crossed the 50% mark, 2023-2026 code hit half-life in 6.74 months compared to 17.95 months for 2019-2022 code (p = `0.0037`). Pooled averages stay above 50% because many newer repositories are still growing.
 
 ![Macro Entropy Era Survival](charts/era_survival.svg)
 
@@ -36,9 +36,9 @@ Monthly activity averages after excluding flagged bulk-formatter commits, groupe
 
 | Era Cohort | Repos | Avg Commits/Mo | Avg Authors/Mo | Avg Lines Added/Mo |
 | :--- | ---: | ---: | ---: | ---: |
-| `2019_2022` | 94 | 73.07 | 12.36 | 10546 |
-| `2023_2026` | 88 | 229.05 | 28.12 | 89993 |
-| `pre_2018` | 94 | 74.32 | 11.88 | 8360 |
+| `2019_2022` | 98 | 74.75 | 12.51 | 11202 |
+| `2023_2026` | 93 | 236.25 | 28.77 | 90263 |
+| `pre_2018` | 98 | 78.48 | 12.98 | 9245 |
 
 Newer repositories (`2023_2026`) ship far more commits, contributors, and lines per month than older ones, adding short-term volume alongside faster churn.
 
@@ -47,21 +47,21 @@ Different ecosystems move at different speeds. This section ranks languages by h
 
 | Language | Series | Pooled Half-Life (mo) | Median Cohort Half-Life (mo) | 12m Survival |
 | :--- | ---: | ---: | ---: | ---: |
-| `shell` | 968 | 160.95 | 18.78 | 94.8% |
-| `javascript` | 856 | N/A | 14.08 | 94.5% |
-| `python` | 751 | 179.06 | 24.04 | 96.4% |
-| `html` | 730 | 137.66 | 13.64 | 92.4% |
-| `css` | 619 | 145.86 | 19.61 | 95.8% |
-| `typescript` | 557 | 113.32 | 6.64 | 92.8% |
-| `go` | 344 | 155.02 | 12.45 | 97.9% |
-| `c` | 328 | 139.57 | 25.96 | 95.8% |
-| `rust` | 312 | 121.77 | 20.31 | 96.8% |
-| `cpp` | 239 | 183.21 | 11.51 | 95.0% |
-| `json` | 238 | 143.42 | 13.85 | 94.5% |
-| `powershell` | 151 | 109.00 | 17.50 | 92.3% |
-| `sql` | 115 | 132.00 | 17.23 | 95.7% |
-| `java` | 111 | N/A | 13.73 | 98.0% |
-| `vue` | 101 | 70.60 | 17.06 | 96.7% |
+| `shell` | 1060 | 168.37 | 18.91 | 94.9% |
+| `javascript` | 927 | N/A | 17.27 | 94.7% |
+| `python` | 813 | 189.40 | 26.56 | 96.6% |
+| `html` | 770 | 138.65 | 14.65 | 92.8% |
+| `css` | 671 | 145.70 | 21.06 | 96.2% |
+| `typescript` | 599 | 102.64 | 8.77 | 93.2% |
+| `go` | 393 | 152.42 | 12.45 | 98.1% |
+| `c` | 359 | 147.99 | 27.51 | 95.9% |
+| `rust` | 338 | 121.77 | 20.47 | 97.0% |
+| `cpp` | 265 | 199.57 | 14.08 | 95.3% |
+| `json` | 263 | 143.42 | 15.68 | 94.8% |
+| `powershell` | 167 | 109.00 | 17.50 | 92.8% |
+| `sql` | 125 | 132.00 | 17.23 | 96.1% |
+| `java` | 118 | N/A | 13.73 | 97.7% |
+| `vue` | 113 | 70.70 | 15.79 | 95.5% |
 
 Languages with shorter half-lives (like frontend and scripting stacks) replace code more frequently than systems or infrastructure languages.
 
@@ -72,14 +72,14 @@ Counts how many repositories declared each package in their manifests in 2020 ve
 
 | Package | Repos (2020) | Repos (2026) |
 | :--- | ---: | ---: |
-| `requests` | 9 | 43 |
-| `httpx` | 0 | 28 |
-| `ruff` | 0 | 28 |
-| `pandas` | 4 | 25 |
-| `black` | 5 | 17 |
+| `requests` | 9 | 45 |
+| `ruff` | 0 | 31 |
+| `httpx` | 0 | 29 |
+| `pandas` | 5 | 28 |
+| `black` | 5 | 18 |
 | `dayjs` | 1 | 13 |
-| `moment` | 7 | 4 |
-| `polars` | 1 | 1 |
+| `moment` | 7 | 5 |
+| `polars` | 1 | 3 |
 
 Newer tools (`httpx`, `ruff`, `dayjs`) picked up fast between 2020 and 2026, while older packages (`moment`) shrank.
 
@@ -88,10 +88,10 @@ Not all files in a repository age the same way. Here we separate application sou
 
 | Category | Series | Pooled Half-Life (mo) | Median Cohort Half-Life (mo) | 12m Survival |
 | :--- | ---: | ---: | ---: | ---: |
-| `source` | 1755 | 170.60 | 20.04 | 96.5% |
-| `test` | 1458 | 190.44 | 23.19 | 97.7% |
-| `docs` | 1812 | 203.96 | 20.91 | 95.4% |
-| `config_ci` | 1718 | 172.63 | 26.82 | 96.5% |
+| `source` | 1889 | 179.55 | 20.04 | 96.6% |
+| `test` | 1576 | 195.54 | 22.09 | 97.9% |
+| `docs` | 1946 | 191.36 | 21.55 | 95.6% |
+| `config_ci` | 1852 | 179.99 | 27.73 | 96.6% |
 
 Tests and CI configuration usually outlast application source code, showing that teams rewrite implementation details more often than their test suites and build pipelines.
 
@@ -116,6 +116,6 @@ To measure code survival without hand-picking examples, we built a four-stage pi
 1. We query GitHub GraphQL for active, non-fork, non-archived repositories across five language groups (Python, TypeScript/JS, Rust, Go, and C/C++/Java) and three creation eras (`pre_2018`, `2019_2022`, `2023_2026`).
 2. For each repository, `theseus-engine` steps through monthly snapshots, runs `git blame` on tracked files, attributes every surviving line to the year it was authored, and sorts paths into `source`, `test`, `docs`, and `config_ci` (skipping lockfiles and vendored directories).
 3. Each `(repo, author_year)` cohort is normalized to 1.0 at its peak line count (`age_months = 0`) and tracked forward month by month. From that we compute the pooled mean curve, per-cohort half-life (months until survival hits 50%), and a two-sided Mann-Whitney U test comparing Pre-LLM vs. AI-Era cohorts.
-4. Months where a single commit touches an unusually large share of files are flagged (`is_bulk_event_suspected = TRUE`). Dropping those flagged months shifts the overall source half-life by -14.97 months. Because `git blame` tracks line-level commits, reformatting or moving code across files can look like a rewrite even when logic stays similar, and timed-out monorepos (`partial`) only contribute months captured before their cutoff.
+4. Months where a single commit touches an unusually large share of files are flagged (`is_bulk_event_suspected = TRUE`). Dropping those flagged months shifts the overall source half-life by -24.19 months. Because `git blame` tracks line-level commits, reformatting or moving code across files can look like a rewrite even when logic stays similar, and timed-out monorepos (`partial`) only contribute months captured before their cutoff.
 
 The underlying Parquet tables, Zenodo archive, Hugging Face dataset, and observatory index (`observatory_export/index.json`) are generated from the same DuckDB run.
