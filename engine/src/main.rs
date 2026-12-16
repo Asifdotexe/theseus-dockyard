@@ -212,6 +212,12 @@ struct LineOrigin {
 }
 
 type FileLineOrigins = HashMap<String, Vec<LineOrigin>>;
+type BlameResult = (
+    String,
+    HashMap<String, u32>,
+    Option<FossilCandidate>,
+    Vec<LineOrigin>,
+);
 
 fn try_fast_single_commit(
     repo: &Repository,
@@ -221,12 +227,7 @@ fn try_fast_single_commit(
     prev_blob_oid: Option<Oid>,
     prev_origins: Option<&Vec<LineOrigin>>,
     touch: telemetry::FileTouch,
-) -> Option<(
-    String,
-    HashMap<String, u32>,
-    Option<FossilCandidate>,
-    Vec<LineOrigin>,
-)> {
+) -> Option<BlameResult> {
     if touch.count != 1 {
         return None;
     }
@@ -308,12 +309,7 @@ fn origin_slice_to_result(
     commit_oid: Oid,
     path: String,
     origins: Vec<LineOrigin>,
-) -> Option<(
-    String,
-    HashMap<String, u32>,
-    Option<FossilCandidate>,
-    Vec<LineOrigin>,
-)> {
+) -> Option<BlameResult> {
     let mut year_counts: HashMap<String, u32> = HashMap::new();
     for origin in &origins {
         *year_counts
@@ -496,12 +492,7 @@ fn blame_single_file(
     prev_commit_oid: Option<Oid>,
     prev_origins: Option<&FileLineOrigins>,
     fallback_count: &AtomicUsize,
-) -> Option<(
-    String,
-    HashMap<String, u32>,
-    Option<FossilCandidate>,
-    Vec<LineOrigin>,
-)> {
+) -> Option<BlameResult> {
     let (origins, candidate) =
         if let (Some(prev_oid), Some(prev_map)) = (prev_commit_oid, prev_origins) {
             if let Some(inc) =
