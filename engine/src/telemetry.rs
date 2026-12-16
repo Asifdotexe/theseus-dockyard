@@ -96,11 +96,13 @@ pub fn compute_snapshot_activity_with_touches(
         let is_merge = commit.parent_count() > 1;
         for delta in diff.deltas() {
             if let Some(path_str) = delta.new_file().path().and_then(|p| p.to_str()) {
-                let entry = file_touches.entry(path_str.to_string()).or_insert(FileTouch {
-                    count: 0,
-                    commit_oid: oid,
-                    author_ts,
-                });
+                let entry = file_touches
+                    .entry(path_str.to_string())
+                    .or_insert(FileTouch {
+                        count: 0,
+                        commit_oid: oid,
+                        author_ts,
+                    });
                 entry.count = entry.count.saturating_add(if is_merge { 2 } else { 1 });
                 entry.commit_oid = oid;
                 entry.author_ts = author_ts;

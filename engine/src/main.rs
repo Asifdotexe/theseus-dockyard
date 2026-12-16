@@ -221,7 +221,12 @@ fn try_fast_single_commit(
     prev_blob_oid: Option<Oid>,
     prev_origins: Option<&Vec<LineOrigin>>,
     touch: telemetry::FileTouch,
-) -> Option<(String, HashMap<String, u32>, Option<FossilCandidate>, Vec<LineOrigin>)> {
+) -> Option<(
+    String,
+    HashMap<String, u32>,
+    Option<FossilCandidate>,
+    Vec<LineOrigin>,
+)> {
     if touch.count != 1 {
         return None;
     }
@@ -303,10 +308,17 @@ fn origin_slice_to_result(
     commit_oid: Oid,
     path: String,
     origins: Vec<LineOrigin>,
-) -> Option<(String, HashMap<String, u32>, Option<FossilCandidate>, Vec<LineOrigin>)> {
+) -> Option<(
+    String,
+    HashMap<String, u32>,
+    Option<FossilCandidate>,
+    Vec<LineOrigin>,
+)> {
     let mut year_counts: HashMap<String, u32> = HashMap::new();
     for origin in &origins {
-        *year_counts.entry(format_year(origin.timestamp)).or_insert(0) += 1;
+        *year_counts
+            .entry(format_year(origin.timestamp))
+            .or_insert(0) += 1;
     }
 
     let candidate = (|| -> Option<FossilCandidate> {
@@ -484,20 +496,30 @@ fn blame_single_file(
     prev_commit_oid: Option<Oid>,
     prev_origins: Option<&FileLineOrigins>,
     fallback_count: &AtomicUsize,
-) -> Option<(String, HashMap<String, u32>, Option<FossilCandidate>, Vec<LineOrigin>)> {
-    let (origins, candidate) = if let (Some(prev_oid), Some(prev_map)) = (prev_commit_oid, prev_origins) {
-        if let Some(inc) = run_git_blame(repo_path, commit_oid, &path, Some(prev_oid), Some(prev_map)) {
-            inc
+) -> Option<(
+    String,
+    HashMap<String, u32>,
+    Option<FossilCandidate>,
+    Vec<LineOrigin>,
+)> {
+    let (origins, candidate) =
+        if let (Some(prev_oid), Some(prev_map)) = (prev_commit_oid, prev_origins) {
+            if let Some(inc) =
+                run_git_blame(repo_path, commit_oid, &path, Some(prev_oid), Some(prev_map))
+            {
+                inc
+            } else {
+                fallback_count.fetch_add(1, Ordering::Relaxed);
+                run_git_blame(repo_path, commit_oid, &path, None, None)?
+            }
         } else {
-            fallback_count.fetch_add(1, Ordering::Relaxed);
             run_git_blame(repo_path, commit_oid, &path, None, None)?
-        }
-    } else {
-        run_git_blame(repo_path, commit_oid, &path, None, None)?
-    };
+        };
     let mut year_counts: HashMap<String, u32> = HashMap::new();
     for origin in &origins {
-        *year_counts.entry(format_year(origin.timestamp)).or_insert(0) += 1;
+        *year_counts
+            .entry(format_year(origin.timestamp))
+            .or_insert(0) += 1;
     }
     Some((path, year_counts, candidate, origins))
 }
@@ -509,7 +531,11 @@ fn process_blame(
     files_to_blame: Vec<String>,
     prev_commit_oid: Option<Oid>,
     prev_origins: Option<&FileLineOrigins>,
-) -> (FileCompositions, HashMap<String, FossilCandidate>, FileLineOrigins) {
+) -> (
+    FileCompositions,
+    HashMap<String, FossilCandidate>,
+    FileLineOrigins,
+) {
     let fallback_count = AtomicUsize::new(0);
     let results: Vec<_> = files_to_blame
         .into_par_iter()
@@ -847,53 +873,61 @@ fn run_snapshots(
         let files_changed_count = changed_from_prev.as_ref().map_or(tracked.len(), |c| {
             c.iter().filter(|f| tracked.contains_key(*f)).count()
         }) as u32;
-        let (files_to_blame, transferred_origins): (Vec<String>, FileLineOrigins) = match changed_from_prev {
-            Some(changed) if !file_compositions.is_empty() => {
-                // Transfer exact-content renames/moves in O(1) without re-blaming
-                let mut moved_by_oid: HashMap<Oid, String> = HashMap::new();
-                for (old_path, old_oid) in &prev_blobs {
-                    if (!tracked.contains_key(old_path) || tracked.get(old_path) != Some(old_oid))
-                        && file_compositions.contains_key(old_path)
-                    {
-                        moved_by_oid.entry(*old_oid).or_insert_with(|| old_path.clone());
-                    }
-                }
-                let mut transferred_comps: FileCompositions = HashMap::new();
-                let mut transferred_cands: HashMap<String, FossilCandidate> = HashMap::new();
-                let mut transferred_origins: FileLineOrigins = HashMap::new();
-                let mut to_blame = Vec::new();
-                for path in changed {
-                    let Some(&curr_oid) = tracked.get(&path) else {
-                        continue;
-                    };
-                    if let Some(old_path) = moved_by_oid.get(&curr_oid)
-                        && let Some(comp) = file_compositions.get(old_path)
-                    {
-                        transferred_comps.insert(path.clone(), comp.clone());
-                        if let Some(mut cand) = file_candidates.get(old_path).cloned() {
-                            cand.file = path.clone();
-                            transferred_cands.insert(path.clone(), cand);
+        let (files_to_blame, transferred_origins): (Vec<String>, FileLineOrigins) =
+            match changed_from_prev {
+                Some(changed) if !file_compositions.is_empty() => {
+                    // Transfer exact-content renames/moves in O(1) without re-blaming
+                    let mut moved_by_oid: HashMap<Oid, String> = HashMap::new();
+                    for (old_path, old_oid) in &prev_blobs {
+                        if (!tracked.contains_key(old_path)
+                            || tracked.get(old_path) != Some(old_oid))
+                            && file_compositions.contains_key(old_path)
+                        {
+                            moved_by_oid
+                                .entry(*old_oid)
+                                .or_insert_with(|| old_path.clone());
                         }
-                        if let Some(orig) = file_line_origins.get(old_path) {
-                            transferred_origins.insert(path, orig.clone());
-                        }
-                        continue;
                     }
-                    to_blame.push(path);
-                }
+                    let mut transferred_comps: FileCompositions = HashMap::new();
+                    let mut transferred_cands: HashMap<String, FossilCandidate> = HashMap::new();
+                    let mut transferred_origins: FileLineOrigins = HashMap::new();
+                    let mut to_blame = Vec::new();
+                    for path in changed {
+                        let Some(&curr_oid) = tracked.get(&path) else {
+                            continue;
+                        };
+                        if let Some(old_path) = moved_by_oid.get(&curr_oid)
+                            && let Some(comp) = file_compositions.get(old_path)
+                        {
+                            transferred_comps.insert(path.clone(), comp.clone());
+                            if let Some(mut cand) = file_candidates.get(old_path).cloned() {
+                                cand.file = path.clone();
+                                transferred_cands.insert(path.clone(), cand);
+                            }
+                            if let Some(orig) = file_line_origins.get(old_path) {
+                                transferred_origins.insert(path, orig.clone());
+                            }
+                            continue;
+                        }
+                        to_blame.push(path);
+                    }
 
-                file_compositions.retain(|f, _| tracked.contains_key(f) && !transferred_comps.contains_key(f));
-                file_candidates.retain(|f, _| tracked.contains_key(f) && !transferred_comps.contains_key(f));
-                for f in &to_blame {
-                    file_compositions.remove(f);
-                    file_candidates.remove(f);
+                    file_compositions.retain(|f, _| {
+                        tracked.contains_key(f) && !transferred_comps.contains_key(f)
+                    });
+                    file_candidates.retain(|f, _| {
+                        tracked.contains_key(f) && !transferred_comps.contains_key(f)
+                    });
+                    for f in &to_blame {
+                        file_compositions.remove(f);
+                        file_candidates.remove(f);
+                    }
+                    file_compositions.extend(transferred_comps);
+                    file_candidates.extend(transferred_cands);
+                    (to_blame, transferred_origins)
                 }
-                file_compositions.extend(transferred_comps);
-                file_candidates.extend(transferred_cands);
-                (to_blame, transferred_origins)
-            }
-            _ => (tracked.keys().cloned().collect(), HashMap::new()),
-        };
+                _ => (tracked.keys().cloned().collect(), HashMap::new()),
+            };
 
         let activity_start = Instant::now();
         let (activity, file_touches) = telemetry::compute_snapshot_activity_with_touches(
