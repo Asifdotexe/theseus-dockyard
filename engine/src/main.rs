@@ -5,18 +5,19 @@ mod telemetry;
 
 use clap::{Parser, ValueEnum};
 use classify::{FileCategory, classify_file};
-use log::{error, info};
+use log::{debug, error, info};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::process::exit;
+use std::process::{Command, exit};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use chrono::{TimeZone, Utc};
-use git2::{BlameOptions, DiffFindOptions, DiffOptions, ObjectType, Oid, Repository, Tree};
+use git2::{DiffOptions, ObjectType, Oid, Patch, Repository, Tree};
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 enum Granularity {
@@ -158,21 +159,28 @@ fn get_snapshot_periods(
     Ok(filtered)
 }
 
-fn get_tracked_files(repo: &Repository, tree: &Tree) -> Result<HashSet<String>, git2::Error> {
-    let mut files = HashSet::new();
+fn get_tracked_files(
+    repo: &Repository,
+    tree: &Tree,
+    blob_valid_cache: &mut HashMap<Oid, bool>,
+) -> Result<HashMap<String, Oid>, git2::Error> {
+    let mut files = HashMap::new();
     tree.walk(git2::TreeWalkMode::PreOrder, |root, entry| {
         if entry.kind() == Some(ObjectType::Commit)
             || entry.filemode() == i32::from(git2::FileMode::Link)
         {
             return git2::TreeWalkResult::Ok;
         }
-        if entry.kind() == Some(ObjectType::Blob)
-            && let Ok(blob) = repo.find_blob(entry.id())
-            && !blob.is_binary()
-            && blob.size() > 0
-            && blob.size() <= MAX_FILE_SIZE_BYTES
-        {
-            files.insert(format!("{}{}", root, entry.name().unwrap_or("")));
+        if entry.kind() == Some(ObjectType::Blob) {
+            let oid = entry.id();
+            let valid = *blob_valid_cache.entry(oid).or_insert_with(|| {
+                repo.find_blob(oid).is_ok_and(|blob| {
+                    !blob.is_binary() && blob.size() > 0 && blob.size() <= MAX_FILE_SIZE_BYTES
+                })
+            });
+            if valid {
+                files.insert(format!("{}{}", root, entry.name().unwrap_or("")), oid);
+            }
         }
         git2::TreeWalkResult::Ok
     })?;
@@ -185,10 +193,7 @@ fn get_changed_files(
     new_tree: &Tree,
 ) -> Result<HashSet<String>, git2::Error> {
     let mut diffopts = DiffOptions::new();
-    let mut diff = repo.diff_tree_to_tree(Some(old_tree), Some(new_tree), Some(&mut diffopts))?;
-    let mut find_opts = DiffFindOptions::new();
-    find_opts.renames(true).copies(true);
-    let _ = diff.find_similar(Some(&mut find_opts));
+    let diff = repo.diff_tree_to_tree(Some(old_tree), Some(new_tree), Some(&mut diffopts))?;
 
     let mut changed = HashSet::new();
     diff.print(git2::DiffFormat::NameOnly, |delta, _, _| {
@@ -200,100 +205,358 @@ fn get_changed_files(
     Ok(changed)
 }
 
-fn oldest_line_candidate(
+#[derive(Clone, Copy, Debug)]
+struct LineOrigin {
+    timestamp: i64,
+    orig_oid: Oid,
+}
+
+type FileLineOrigins = HashMap<String, Vec<LineOrigin>>;
+type BlameResult = (
+    String,
+    HashMap<String, u32>,
+    Option<FossilCandidate>,
+    Vec<LineOrigin>,
+);
+
+fn try_fast_single_commit(
     repo: &Repository,
     commit_oid: Oid,
     path: &str,
-    hunks: &[(i64, u32, u32, Oid)],
-) -> Option<FossilCandidate> {
-    let tree = repo.find_commit(commit_oid).ok()?.tree().ok()?;
-    let entry = tree.get_path(Path::new(path)).ok()?;
-    let blob = repo.find_blob(entry.id()).ok()?;
-    if blob.is_binary() || blob.size() == 0 {
+    curr_blob_oid: Oid,
+    prev_blob_oid: Option<Oid>,
+    prev_origins: Option<&Vec<LineOrigin>>,
+    touch: telemetry::FileTouch,
+) -> Option<BlameResult> {
+    if touch.count != 1 {
         return None;
     }
-    let lines: Vec<&str> = std::str::from_utf8(blob.content()).ok()?.lines().collect();
-
-    for &(ts, start_line, num_lines, orig_oid) in hunks {
-        let start = start_line.saturating_sub(1) as usize;
-        let end = (start + num_lines as usize).min(lines.len());
-        for (offset, line) in lines[start..end].iter().enumerate() {
-            let trimmed = line.trim();
-            if !trimmed.is_empty() {
-                return Some(FossilCandidate {
-                    timestamp: ts,
-                    file: path.to_string(),
-                    content: trimmed.to_string(),
-                    year: format_year(ts),
-                    commit: short_hash(orig_oid),
-                    line: (start + offset + 1) as u32,
-                });
-            }
-        }
+    let new_blob = repo.find_blob(curr_blob_oid).ok()?;
+    if new_blob.is_binary() || new_blob.size() == 0 {
+        return None;
     }
-    None
+    let new_text = std::str::from_utf8(new_blob.content()).ok()?;
+    let new_line_count = new_text.lines().count();
+
+    let origins = match (prev_blob_oid, prev_origins) {
+        (None, _) => {
+            vec![
+                LineOrigin {
+                    timestamp: touch.author_ts,
+                    orig_oid: touch.commit_oid,
+                };
+                new_line_count
+            ]
+        }
+        (Some(old_oid), Some(prev_vec)) => {
+            let old_blob = repo.find_blob(old_oid).ok()?;
+            let mut diffopts = DiffOptions::new();
+            diffopts.context_lines(0);
+            let patch =
+                Patch::from_blobs(&old_blob, None, &new_blob, None, Some(&mut diffopts)).ok()?;
+            let mut out = Vec::with_capacity(new_line_count);
+            let mut old_cursor = 0usize;
+            for hunk_idx in 0..patch.num_hunks() {
+                let (hunk, _) = patch.hunk(hunk_idx).ok()?;
+                let old_start = hunk.old_start() as usize;
+                let unchanged = if hunk.old_lines() == 0 {
+                    old_start.saturating_sub(old_cursor)
+                } else {
+                    old_start.saturating_sub(1).saturating_sub(old_cursor)
+                };
+                if old_cursor + unchanged > prev_vec.len() {
+                    return None;
+                }
+                out.extend_from_slice(&prev_vec[old_cursor..old_cursor + unchanged]);
+                old_cursor += unchanged;
+
+                for line_idx in 0..patch.num_lines_in_hunk(hunk_idx).ok()? {
+                    let line = patch.line_in_hunk(hunk_idx, line_idx).ok()?;
+                    match line.origin() {
+                        '-' => old_cursor += 1,
+                        '+' => out.push(LineOrigin {
+                            timestamp: touch.author_ts,
+                            orig_oid: touch.commit_oid,
+                        }),
+                        ' ' => {
+                            if old_cursor >= prev_vec.len() {
+                                return None;
+                            }
+                            out.push(prev_vec[old_cursor]);
+                            old_cursor += 1;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if old_cursor > prev_vec.len() {
+                return None;
+            }
+            out.extend_from_slice(&prev_vec[old_cursor..]);
+            if out.len() != new_line_count {
+                return None;
+            }
+            out
+        }
+        (Some(_), None) => return None,
+    };
+
+    origin_slice_to_result(repo, commit_oid, path.to_string(), origins)
 }
 
-fn blame_single_file(
+fn origin_slice_to_result(
     repo: &Repository,
     commit_oid: Oid,
     path: String,
-) -> Option<(String, HashMap<String, u32>, Option<FossilCandidate>)> {
-    let mut opts = BlameOptions::new();
-    opts.newest_commit(commit_oid)
-        .track_copies_same_file(true)
-        .track_copies_same_commit_moves(true)
-        .track_copies_same_commit_copies(true)
-        .track_copies_any_commit_copies(true);
-
-    let blame = repo.blame_file(Path::new(&path), Some(&mut opts)).ok()?;
-    let mut year_counts = HashMap::new();
-    let mut hunks = Vec::new();
-
-    for hunk in blame.iter() {
-        let Some(sig) = hunk.orig_signature().or_else(|| hunk.final_signature()) else {
-            continue;
-        };
-        let secs = sig.when().seconds();
-        let lines = hunk.lines_in_hunk() as u32;
-        *year_counts.entry(format_year(secs)).or_insert(0) += lines;
-        let oid = if hunk.orig_commit_id().is_zero() {
-            hunk.final_commit_id()
-        } else {
-            hunk.orig_commit_id()
-        };
-        hunks.push((secs, hunk.final_start_line() as u32, lines, oid));
+    origins: Vec<LineOrigin>,
+) -> Option<BlameResult> {
+    let mut year_counts: HashMap<String, u32> = HashMap::new();
+    for origin in &origins {
+        *year_counts
+            .entry(format_year(origin.timestamp))
+            .or_insert(0) += 1;
     }
 
-    hunks.sort_by_key(|h| h.0);
-    let candidate = oldest_line_candidate(repo, commit_oid, &path, &hunks);
-    Some((path, year_counts, candidate))
+    let candidate = (|| -> Option<FossilCandidate> {
+        let tree = repo.find_commit(commit_oid).ok()?.tree().ok()?;
+        let entry = tree.get_path(Path::new(&path)).ok()?;
+        let blob = repo.find_blob(entry.id()).ok()?;
+        if blob.is_binary() || blob.size() == 0 {
+            return None;
+        }
+        let text = std::str::from_utf8(blob.content()).ok()?;
+        let mut best: Option<(i64, usize, &str, Oid)> = None;
+        for (idx, (line, origin)) in text.lines().zip(origins.iter()).enumerate() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if best.is_none_or(|(best_ts, best_idx, _, _)| {
+                origin.timestamp < best_ts || (origin.timestamp == best_ts && idx < best_idx)
+            }) {
+                best = Some((origin.timestamp, idx, trimmed, origin.orig_oid));
+            }
+        }
+        best.map(|(ts, idx, trimmed, orig_oid)| FossilCandidate {
+            timestamp: ts,
+            file: path.clone(),
+            content: trimmed.to_string(),
+            year: format_year(ts),
+            commit: short_hash(orig_oid),
+            line: (idx + 1) as u32,
+        })
+    })();
+
+    Some((path, year_counts, candidate, origins))
 }
 
-/// Blames files concurrently using Rayon, giving each worker thread its own `Repository`.
+fn parse_git_blame_porcelain(
+    output: &[u8],
+    path: &str,
+    oldest_commit: Option<&str>,
+    prev_origins: Option<&FileLineOrigins>,
+) -> Option<(Vec<LineOrigin>, Option<FossilCandidate>)> {
+    #[derive(Clone)]
+    struct CommitMeta {
+        author_ts: i64,
+        is_boundary: bool,
+        filename: String,
+    }
+
+    let text = std::str::from_utf8(output).ok()?;
+    let mut metas: HashMap<String, CommitMeta> = HashMap::new();
+    let mut origins: Vec<LineOrigin> = Vec::new();
+    let mut best_cand: Option<(i64, usize, String, Oid)> = None;
+
+    let mut lines_iter = text.lines().peekable();
+    while let Some(header) = lines_iter.next() {
+        let mut parts = header.split_whitespace();
+        let Some(sha) = parts.next() else {
+            continue;
+        };
+        if sha.len() < 40 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+            continue;
+        }
+        let orig_lineno: usize = parts.next()?.parse().ok()?;
+        let final_lineno: usize = parts.next()?.parse().ok()?;
+
+        if !metas.contains_key(sha) {
+            let mut author_ts = 0i64;
+            let mut is_boundary = false;
+            let mut filename = path.to_string();
+            while let Some(&next_line) = lines_iter.peek() {
+                if next_line.starts_with('\t') {
+                    break;
+                }
+                let meta_line = lines_iter.next()?;
+                if let Some(rest) = meta_line.strip_prefix("author-time ") {
+                    author_ts = rest.trim().parse().unwrap_or(0);
+                } else if meta_line == "boundary" {
+                    is_boundary = true;
+                } else if let Some(rest) = meta_line.strip_prefix("filename ") {
+                    filename = rest.to_string();
+                }
+            }
+            metas.insert(
+                sha.to_string(),
+                CommitMeta {
+                    author_ts,
+                    is_boundary,
+                    filename,
+                },
+            );
+        } else {
+            while let Some(&next_line) = lines_iter.peek() {
+                if next_line.starts_with('\t') {
+                    break;
+                }
+                lines_iter.next();
+            }
+        }
+
+        let content_line = lines_iter.next()?;
+        let code_line = content_line.strip_prefix('\t').unwrap_or(content_line);
+        let meta = &metas[sha];
+
+        let origin = if let Some(oldest) = oldest_commit
+            && meta.is_boundary
+        {
+            if sha == oldest
+                && let Some(prev_vec) = prev_origins.and_then(|m| m.get(&meta.filename))
+                && orig_lineno >= 1
+                && orig_lineno <= prev_vec.len()
+            {
+                prev_vec[orig_lineno - 1]
+            } else {
+                return None;
+            }
+        } else {
+            let orig_oid = Oid::from_str(sha).ok()?;
+            LineOrigin {
+                timestamp: meta.author_ts,
+                orig_oid,
+            }
+        };
+
+        origins.push(origin);
+        let trimmed = code_line.trim();
+        if !trimmed.is_empty() {
+            let idx = final_lineno.saturating_sub(1);
+            if best_cand.as_ref().is_none_or(|&(best_ts, best_idx, _, _)| {
+                origin.timestamp < best_ts || (origin.timestamp == best_ts && idx < best_idx)
+            }) {
+                best_cand = Some((origin.timestamp, idx, trimmed.to_string(), origin.orig_oid));
+            }
+        }
+    }
+
+    let candidate = best_cand.map(|(ts, idx, content, orig_oid)| FossilCandidate {
+        timestamp: ts,
+        file: path.to_string(),
+        content,
+        year: format_year(ts),
+        commit: short_hash(orig_oid),
+        line: (idx + 1) as u32,
+    });
+    Some((origins, candidate))
+}
+
+fn run_git_blame(
+    repo_path: &Path,
+    commit_oid: Oid,
+    path: &str,
+    oldest_commit: Option<Oid>,
+    prev_origins: Option<&FileLineOrigins>,
+) -> Option<(Vec<LineOrigin>, Option<FossilCandidate>)> {
+    let rev_spec = match oldest_commit {
+        Some(prev) => format!("{prev}..{commit_oid}"),
+        None => commit_oid.to_string(),
+    };
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(repo_path)
+        .args(["blame", "--porcelain", "-M", &rev_spec, "--", path])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let oldest_str = oldest_commit.map(|o| o.to_string());
+    parse_git_blame_porcelain(&output.stdout, path, oldest_str.as_deref(), prev_origins)
+}
+
+fn blame_single_file(
+    repo_path: &Path,
+    commit_oid: Oid,
+    path: String,
+    prev_commit_oid: Option<Oid>,
+    prev_origins: Option<&FileLineOrigins>,
+    fallback_count: &AtomicUsize,
+) -> Option<BlameResult> {
+    let (origins, candidate) =
+        if let (Some(prev_oid), Some(prev_map)) = (prev_commit_oid, prev_origins) {
+            if let Some(inc) =
+                run_git_blame(repo_path, commit_oid, &path, Some(prev_oid), Some(prev_map))
+            {
+                inc
+            } else {
+                fallback_count.fetch_add(1, Ordering::Relaxed);
+                run_git_blame(repo_path, commit_oid, &path, None, None)?
+            }
+        } else {
+            run_git_blame(repo_path, commit_oid, &path, None, None)?
+        };
+    let mut year_counts: HashMap<String, u32> = HashMap::new();
+    for origin in &origins {
+        *year_counts
+            .entry(format_year(origin.timestamp))
+            .or_insert(0) += 1;
+    }
+    Some((path, year_counts, candidate, origins))
+}
+
+/// Blames files concurrently using Rayon + native `git blame` (with commit-graph & changed-paths).
 fn process_blame(
     repo_path: &Path,
     commit_oid: Oid,
     files_to_blame: Vec<String>,
-) -> (FileCompositions, HashMap<String, FossilCandidate>) {
+    prev_commit_oid: Option<Oid>,
+    prev_origins: Option<&FileLineOrigins>,
+) -> (
+    FileCompositions,
+    HashMap<String, FossilCandidate>,
+    FileLineOrigins,
+) {
+    let fallback_count = AtomicUsize::new(0);
     let results: Vec<_> = files_to_blame
         .into_par_iter()
-        .map_init(
-            || Repository::open(repo_path).ok(),
-            |repo_opt, path| blame_single_file(repo_opt.as_ref()?, commit_oid, path),
-        )
-        .flatten()
+        .filter_map(|path| {
+            blame_single_file(
+                repo_path,
+                commit_oid,
+                path,
+                prev_commit_oid,
+                prev_origins,
+                &fallback_count,
+            )
+        })
         .collect();
+    let fb = fallback_count.load(Ordering::Relaxed);
+    if fb > 0 {
+        debug!("Incremental blame fallbacks: {fb}");
+    }
 
     let mut compositions = HashMap::with_capacity(results.len());
     let mut candidates = HashMap::new();
-    for (path, counts, candidate) in results {
+    let mut new_origins = HashMap::with_capacity(results.len());
+    for (path, counts, candidate, origins) in results {
         compositions.insert(path.clone(), counts);
+        new_origins.insert(path.clone(), origins);
         if let Some(cand) = candidate {
             candidates.insert(path, cand);
         }
     }
-    (compositions, candidates)
+    (compositions, candidates, new_origins)
 }
 
 /// Identifies the Genesis fossil from the oldest root commit's first alphabetical non-empty line.
@@ -566,12 +829,15 @@ fn run_snapshots(
         .open(deps_path)
         .unwrap();
 
+    let repo = Repository::open(&args.repo_path).unwrap();
     let mut prev_tree_oid: Option<Oid> = None;
     let mut prev_commit_oid: Option<Oid> = None;
+    let mut prev_blobs: HashMap<String, Oid> = HashMap::new();
     let mut deps_cache = deps::DepsCache::new();
+    let mut blob_valid_cache: HashMap<Oid, bool> = HashMap::new();
+    let mut file_line_origins: FileLineOrigins = HashMap::new();
 
     for (idx, (period, commit_oid, commit_ts)) in periods.iter().enumerate() {
-        let repo = Repository::open(&args.repo_path).unwrap();
         let curr_tree = repo.find_commit(*commit_oid).unwrap().tree().unwrap();
 
         if processed.contains(period) {
@@ -586,9 +852,9 @@ fn run_snapshots(
             continue;
         }
 
-        let tracked = get_tracked_files(&repo, &curr_tree).unwrap();
+        let tracked = get_tracked_files(&repo, &curr_tree, &mut blob_valid_cache).unwrap();
         let tracked_source_files = tracked
-            .iter()
+            .keys()
             .filter(|p| classify_file(p).0 == FileCategory::Source)
             .count();
         let changed_from_prev = prev_tree_oid.map(|old_oid| {
@@ -596,31 +862,130 @@ fn run_snapshots(
             get_changed_files(&repo, &old_tree, &curr_tree).unwrap()
         });
         let files_changed_count = changed_from_prev.as_ref().map_or(tracked.len(), |c| {
-            c.iter().filter(|f| tracked.contains(*f)).count()
+            c.iter().filter(|f| tracked.contains_key(*f)).count()
         }) as u32;
-        let files_to_blame: Vec<String> = match changed_from_prev {
-            Some(changed) if !file_compositions.is_empty() => {
-                file_compositions.retain(|f, _| tracked.contains(f) && !changed.contains(f));
-                file_candidates.retain(|f, _| tracked.contains(f) && !changed.contains(f));
-                changed
-                    .into_iter()
-                    .filter(|f| tracked.contains(f))
-                    .collect()
+        let (files_to_blame, transferred_origins): (Vec<String>, FileLineOrigins) =
+            match changed_from_prev {
+                Some(changed) if !file_compositions.is_empty() => {
+                    // Transfer exact-content renames/moves in O(1) without re-blaming
+                    let mut moved_by_oid: HashMap<Oid, String> = HashMap::new();
+                    for (old_path, old_oid) in &prev_blobs {
+                        if (!tracked.contains_key(old_path)
+                            || tracked.get(old_path) != Some(old_oid))
+                            && file_compositions.contains_key(old_path)
+                        {
+                            moved_by_oid
+                                .entry(*old_oid)
+                                .or_insert_with(|| old_path.clone());
+                        }
+                    }
+                    let mut transferred_comps: FileCompositions = HashMap::new();
+                    let mut transferred_cands: HashMap<String, FossilCandidate> = HashMap::new();
+                    let mut transferred_origins: FileLineOrigins = HashMap::new();
+                    let mut to_blame = Vec::new();
+                    for path in changed {
+                        let Some(&curr_oid) = tracked.get(&path) else {
+                            continue;
+                        };
+                        if let Some(old_path) = moved_by_oid.get(&curr_oid)
+                            && let Some(comp) = file_compositions.get(old_path)
+                        {
+                            transferred_comps.insert(path.clone(), comp.clone());
+                            if let Some(mut cand) = file_candidates.get(old_path).cloned() {
+                                cand.file = path.clone();
+                                transferred_cands.insert(path.clone(), cand);
+                            }
+                            if let Some(orig) = file_line_origins.get(old_path) {
+                                transferred_origins.insert(path, orig.clone());
+                            }
+                            continue;
+                        }
+                        to_blame.push(path);
+                    }
+
+                    file_compositions.retain(|f, _| {
+                        tracked.contains_key(f) && !transferred_comps.contains_key(f)
+                    });
+                    file_candidates.retain(|f, _| {
+                        tracked.contains_key(f) && !transferred_comps.contains_key(f)
+                    });
+                    for f in &to_blame {
+                        file_compositions.remove(f);
+                        file_candidates.remove(f);
+                    }
+                    file_compositions.extend(transferred_comps);
+                    file_candidates.extend(transferred_cands);
+                    (to_blame, transferred_origins)
+                }
+                _ => (tracked.keys().cloned().collect(), HashMap::new()),
+            };
+
+        let activity_start = Instant::now();
+        let (activity, file_touches) = telemetry::compute_snapshot_activity_with_touches(
+            &repo,
+            prev_commit_oid,
+            *commit_oid,
+            period,
+            files_changed_count,
+            tracked_source_files,
+        )
+        .unwrap();
+
+        let mut slow_to_blame = Vec::new();
+        if prev_commit_oid.is_some() && !file_line_origins.is_empty() {
+            for path in files_to_blame {
+                if let (Some(&curr_blob_oid), Some(&touch)) =
+                    (tracked.get(&path), file_touches.get(&path))
+                    && let Some((p, counts, cand, origs)) = try_fast_single_commit(
+                        &repo,
+                        *commit_oid,
+                        &path,
+                        curr_blob_oid,
+                        prev_blobs.get(&path).copied(),
+                        file_line_origins.get(&path),
+                        touch,
+                    )
+                {
+                    file_compositions.insert(p.clone(), counts);
+                    if let Some(c) = cand {
+                        file_candidates.insert(p.clone(), c);
+                    }
+                    file_line_origins.insert(p, origs);
+                    continue;
+                }
+                slow_to_blame.push(path);
             }
-            _ => tracked.iter().cloned().collect(),
-        };
+        } else {
+            slow_to_blame = files_to_blame;
+        }
 
         info!(
-            "[{}/{}] Period {}: blaming {} files...",
+            "[{}/{}] Period {}: blaming {} files (fast-pathed rest in {:.2?})...",
             idx + 1,
             periods.len(),
             period,
-            files_to_blame.len()
+            slow_to_blame.len(),
+            activity_start.elapsed()
         );
         let start = Instant::now();
-        let (new_comps, new_cands) = process_blame(&args.repo_path, *commit_oid, files_to_blame);
+        let prev_origins_ref = if file_line_origins.is_empty() {
+            None
+        } else {
+            Some(&file_line_origins)
+        };
+        let (new_comps, new_cands, new_origins) = process_blame(
+            &args.repo_path,
+            *commit_oid,
+            slow_to_blame,
+            prev_commit_oid,
+            prev_origins_ref,
+        );
         file_compositions.extend(new_comps);
         file_candidates.extend(new_cands);
+        file_line_origins.retain(|f, _| tracked.contains_key(f));
+        file_line_origins.extend(transferred_origins);
+        file_line_origins.extend(new_origins);
+        prev_blobs = tracked;
 
         let buckets = aggregate_buckets(file_compositions);
         let total_lines: u64 = buckets.iter().map(|b| b.line_count).sum();
@@ -638,16 +1003,6 @@ fn run_snapshots(
             buckets,
         };
         writeln!(out_file, "{}", serde_json::to_string(&snap).unwrap()).unwrap();
-
-        let activity = telemetry::compute_snapshot_activity(
-            &repo,
-            prev_commit_oid,
-            *commit_oid,
-            period,
-            files_changed_count,
-            tracked_source_files,
-        )
-        .unwrap();
         writeln!(
             activity_file,
             "{}",
@@ -705,11 +1060,11 @@ fn backfill_fossil_candidates(
 ) {
     if file_compositions.is_empty()
         && let Ok(tree) = repo.find_commit(last_oid).and_then(|c| c.tree())
-        && let Ok(files) = get_tracked_files(repo, &tree)
+        && let Ok(files) = get_tracked_files(repo, &tree, &mut HashMap::new())
     {
-        let file_list: Vec<String> = files.into_iter().collect();
+        let file_list: Vec<String> = files.into_keys().collect();
         if !file_list.is_empty() {
-            let (comps, cands) = process_blame(repo_path, last_oid, file_list);
+            let (comps, cands, _) = process_blame(repo_path, last_oid, file_list, None, None);
             file_compositions.extend(comps);
             file_candidates.extend(cands);
         }
@@ -728,7 +1083,7 @@ fn backfill_fossil_candidates(
             .map(|(f, _)| f.clone())
             .collect();
         if !missing.is_empty() {
-            let (_, cands) = process_blame(repo_path, last_oid, missing);
+            let (_, cands, _) = process_blame(repo_path, last_oid, missing, None, None);
             file_candidates.extend(cands);
         }
     }
@@ -853,6 +1208,11 @@ fn main() {
     }
 
     info!("Starting Theseus Engine for {:?}", args.repo_path);
+    let _ = Command::new("git")
+        .arg("-C")
+        .arg(&args.repo_path)
+        .args(["commit-graph", "write", "--reachable", "--changed-paths"])
+        .output();
     let fossils_path = resolve_sidecar_path(&args.output, args.fossils.as_deref(), "_fossils.json");
     let activity_path = resolve_sidecar_path(
         &args.output,
