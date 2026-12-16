@@ -44,6 +44,10 @@ analyze:
 report:
     uv run python scripts/generate_report.py
 
+# Generate the Year-End Software Entropy Wrapped report and 4 SWD charts
+wrapped:
+    uv run python scripts/generate_theseus_wrapped.py --year 2026
+
 # Export compact deterministic JSONs for Theseus Web Observatory
 export-ui:
     uv run python scripts/export_observatory_json.py

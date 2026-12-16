@@ -316,11 +316,11 @@ _LANG_DISPLAY: dict[str, str] = {
 }
 
 
-def _format_lang_label(lang: str) -> str:
+def format_lang_label(lang: str) -> str:
     return _LANG_DISPLAY.get(lang.lower(), lang.title())
 
 
-def _apply_swd_rcparams() -> None:
+def apply_swd_rcparams() -> None:
     plt.rcdefaults()
     plt.rcParams.update(
         {
@@ -343,7 +343,7 @@ def _apply_swd_rcparams() -> None:
     )
 
 
-def _add_watermark(ax: Axes, quarter_label: str) -> None:
+def add_watermark(ax: Axes, quarter_label: str) -> None:
     _ = ax.text(
         0.99,
         0.025,
@@ -401,7 +401,7 @@ def _render_survival_chart(
     dynamic_ylim: bool = False,
     cutoff_series: str | None = None,
 ) -> None:
-    _apply_swd_rcparams()
+    apply_swd_rcparams()
     fig = plt.figure(figsize=(8.8, 4.8))
     ax = fig.add_subplot(111)
     _ = ax.grid(axis="x", visible=False)
@@ -475,7 +475,7 @@ def _render_survival_chart(
     )
     _ = ax.set_xlabel("Cohort Age (Months)")
     _ = ax.set_ylabel("Surviving Code (%)")
-    _add_watermark(ax, quarter_label)
+    add_watermark(ax, quarter_label)
     fig.tight_layout()
 
     out_stem.parent.mkdir(parents=True, exist_ok=True)
@@ -485,7 +485,7 @@ def _render_survival_chart(
 
 
 def _render_language_halflife_chart(by_language: JsonDict, out_stem: Path, quarter_label: str) -> None:
-    _apply_swd_rcparams()
+    apply_swd_rcparams()
     ranked: list[tuple[str, float]] = []
     for lang, raw_summary in by_language.items():
         summary = _as_dict(raw_summary)
@@ -493,7 +493,7 @@ def _render_language_halflife_chart(by_language: JsonDict, out_stem: Path, quart
         if hl is None:
             hl = _as_float(summary.get("median_repo_half_life_months"))
         if hl is not None:
-            ranked.append((_format_lang_label(lang), hl))
+            ranked.append((format_lang_label(lang), hl))
 
     ranked.sort(key=lambda item: item[1], reverse=True)
     top_items = ranked[:12]
@@ -551,7 +551,7 @@ def _render_language_halflife_chart(by_language: JsonDict, out_stem: Path, quart
         fontsize=9.0,
         color="#6B7280",
     )
-    _add_watermark(ax, quarter_label)
+    add_watermark(ax, quarter_label)
     fig.tight_layout()
 
     out_stem.parent.mkdir(parents=True, exist_ok=True)
