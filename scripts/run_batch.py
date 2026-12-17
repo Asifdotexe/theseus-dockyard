@@ -88,12 +88,18 @@ def load_manifest_jobs(manifest_path: Path, limit: int | None = None) -> list[Re
     return jobs
 
 
-def init_runs_db(db_path: Path, jobs: list[RepoJob], retry_failed: bool) -> list[RepoJob]:
+def init_runs_db(
+    db_path: Path,
+    jobs: list[RepoJob],
+    retry_failed: bool,
+    refresh_completed: bool = False,
+) -> list[RepoJob]:
     """Initialize SQLite checkpoint DB, recover interrupted runs, and return pending jobs.
 
     :param db_path: Path to ``warehouse/runs.db``.
     :param jobs: Full list of manifest repository jobs.
     :param retry_failed: When ``True``, reset previously failed jobs to ``pending``.
+    :param refresh_completed: When ``True``, reset previously completed jobs to ``pending`` for incremental updates.
     """
     db_path.parent.mkdir(parents=True, exist_ok=True)
     now_iso = datetime.now(timezone.utc).isoformat()
@@ -132,6 +138,12 @@ def init_runs_db(db_path: Path, jobs: list[RepoJob], retry_failed: bool) -> list
             _ = connection.execute(
                 f"UPDATE repo_runs SET status = 'pending', error_msg = NULL, updated_at = ? "
                 f"WHERE repo_id IN ({placeholders}) AND status = 'failed'",
+                [now_iso, *job_ids],
+            )
+        if refresh_completed:
+            _ = connection.execute(
+                f"UPDATE repo_runs SET status = 'pending', updated_at = ? "
+                f"WHERE repo_id IN ({placeholders}) AND status = 'completed'",
                 [now_iso, *job_ids],
             )
         rows = cast(
@@ -350,6 +362,7 @@ def run_batch(
     timeout_sec: int = 900,
     limit: int | None = None,
     retry_failed: bool = False,
+    refresh_completed: bool = False,
     shard_index: int = 0,
     num_shards: int = 1,
     max_batch_seconds: int | None = None,
@@ -380,7 +393,12 @@ def run_batch(
     all_jobs = load_manifest_jobs(resolved_manifest, limit=limit)
     jobs = shard_jobs(all_jobs, shard_index=shard_index, num_shards=num_shards)
     db_path = resolved_output / "runs.db"
-    pending_jobs = init_runs_db(db_path, jobs, retry_failed=retry_failed)
+    pending_jobs = init_runs_db(
+        db_path,
+        jobs,
+        retry_failed=retry_failed,
+        refresh_completed=refresh_completed,
+    )
     if not pending_jobs:
         return 0, 0
 
@@ -459,6 +477,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     _ = parser.add_argument("--timeout-sec", type=int, default=900)
     _ = parser.add_argument("--limit", type=int, default=None)
     _ = parser.add_argument("--retry-failed", action="store_true")
+    _ = parser.add_argument("--refresh-completed", action="store_true")
     _ = parser.add_argument("--shard-index", type=int, default=0)
     _ = parser.add_argument("--num-shards", type=int, default=1)
     _ = parser.add_argument("--max-batch-seconds", type=int, default=None)
@@ -479,6 +498,7 @@ def main() -> int:
             timeout_sec=cast(int, args.timeout_sec),
             limit=cast(int | None, args.limit),
             retry_failed=bool(cast(object, args.retry_failed)),
+            refresh_completed=bool(cast(object, args.refresh_completed)),
             shard_index=cast(int, args.shard_index),
             num_shards=cast(int, args.num_shards),
             max_batch_seconds=cast(int | None, args.max_batch_seconds),

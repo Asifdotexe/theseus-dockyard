@@ -1,12 +1,14 @@
 name: dockyard-scrape
 
 on:
+  schedule:
+    - cron: "0 2 1 * *"
   workflow_dispatch:
     inputs:
       total_repos:
         description: "Total repositories to sample"
         required: true
-        default: "300"
+        default: "2000"
       workers:
         description: "Parallel worker processes per runner"
         required: true
@@ -18,20 +20,56 @@ on:
       timeout_sec:
         description: "Per-repo timeout in seconds"
         required: true
-        default: "2400"
+        default: "3600"
       resume_run_id:
         description: "Optional prior scrape.yml run ID to resume (skips completed repos, retries failed)"
         required: false
         default: ""
+      refresh_completed:
+        description: "Re-run completed repos incrementally to append newly arrived months"
+        required: false
+        type: boolean
+        default: false
 
 jobs:
   discover:
     runs-on: ubuntu-latest
+    outputs:
+      resume_run_id: ${{ steps.resolve.outputs.resume_run_id }}
+      refresh_completed: ${{ steps.resolve.outputs.refresh_completed }}
+      total_repos: ${{ steps.resolve.outputs.total_repos }}
+      workers: ${{ steps.resolve.outputs.workers }}
+      threads_per_worker: ${{ steps.resolve.outputs.threads_per_worker }}
+      timeout_sec: ${{ steps.resolve.outputs.timeout_sec }}
     steps:
       - name: Checkout repository (SHA-256)
         run: |
           BRANCH="${{ github.ref_name }}"
           git clone --depth=1 --branch "$BRANCH" "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" .
+
+      - name: Resolve run parameters
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          RESUME_ID="${{ inputs.resume_run_id }}"
+          REFRESH="${{ inputs.refresh_completed || 'false' }}"
+          TOTAL_REPOS="${{ inputs.total_repos || '2000' }}"
+          WORKERS="${{ inputs.workers || '1' }}"
+          THREADS="${{ inputs.threads_per_worker || '4' }}"
+          TIMEOUT="${{ inputs.timeout_sec || '3600' }}"
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            REFRESH="true"
+            if [ -z "$RESUME_ID" ]; then
+              RESUME_ID=$(gh run list --repo "${{ github.repository }}" --workflow scrape.yml --status success --limit 1 --json databaseId --jq '.[0].databaseId // ""')
+            fi
+          fi
+          echo "resume_run_id=$RESUME_ID" >> "$GITHUB_OUTPUT"
+          echo "refresh_completed=$REFRESH" >> "$GITHUB_OUTPUT"
+          echo "total_repos=$TOTAL_REPOS" >> "$GITHUB_OUTPUT"
+          echo "workers=$WORKERS" >> "$GITHUB_OUTPUT"
+          echo "threads_per_worker=$THREADS" >> "$GITHUB_OUTPUT"
+          echo "timeout_sec=$TIMEOUT" >> "$GITHUB_OUTPUT"
 
       - name: Install uv
         uses: astral-sh/setup-uv@v5
@@ -46,20 +84,25 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [ -n "${{ inputs.resume_run_id }}" ]; then
-            echo "Resuming corpus from run ${{ inputs.resume_run_id }}..."
-            gh run download "${{ inputs.resume_run_id }}" --repo "${{ github.repository }}" -n corpus-manifest -D warehouse
-            gh run download "${{ inputs.resume_run_id }}" --repo "${{ github.repository }}" -n warehouse-parquet -D warehouse_prev || true
+          RESUME_ID="${{ steps.resolve.outputs.resume_run_id }}"
+          TOTAL_REPOS="${{ steps.resolve.outputs.total_repos }}"
+          if [ -n "$RESUME_ID" ]; then
+            echo "Resuming corpus from run $RESUME_ID..."
+            gh run download "$RESUME_ID" --repo "${{ github.repository }}" -n corpus-manifest -D warehouse
+            gh run download "$RESUME_ID" --repo "${{ github.repository }}" -n warehouse-parquet -D warehouse_prev || true
             if [ -f warehouse_prev/runs.db ]; then
               cp warehouse_prev/runs.db warehouse/runs.db
             fi
             SEED_COUNT=$(uv run python -c "import json; print(len(json.load(open('warehouse/corpus_manifest.json'))['repos']))")
-            if [ "${{ inputs.total_repos }}" -gt "$SEED_COUNT" ]; then
-              echo "Expanding corpus from $SEED_COUNT to ${{ inputs.total_repos }} repos..."
-              uv run python scripts/build_corpus.py --total-repos "${{ inputs.total_repos }}" --seed-manifest warehouse/corpus_manifest.json
+            if [ "$TOTAL_REPOS" -gt "$SEED_COUNT" ]; then
+              echo "Expanding corpus from $SEED_COUNT to $TOTAL_REPOS repos..."
+              uv run python scripts/build_corpus.py --total-repos "$TOTAL_REPOS" --seed-manifest warehouse/corpus_manifest.json
             fi
+          elif [ -f samples/base_sample.json ]; then
+            echo "Seeding corpus from samples/base_sample.json up to $TOTAL_REPOS repos..."
+            uv run python scripts/build_corpus.py --total-repos "$TOTAL_REPOS" --seed-manifest samples/base_sample.json
           else
-            uv run python scripts/build_corpus.py --total-repos "${{ inputs.total_repos }}"
+            uv run python scripts/build_corpus.py --total-repos "$TOTAL_REPOS"
           fi
 
       - name: Upload corpus manifest
@@ -105,11 +148,11 @@ jobs:
           path: warehouse
 
       - name: Restore prior shard state (if resuming)
-        if: inputs.resume_run_id != ''
+        if: needs.discover.outputs.resume_run_id != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh run download "${{ inputs.resume_run_id }}" --repo "${{ github.repository }}" -n "shard-${{ matrix.shard }}" -D warehouse_shard_prev || true
+          gh run download "${{ needs.discover.outputs.resume_run_id }}" --repo "${{ github.repository }}" -n "shard-${{ matrix.shard }}" -D warehouse_shard_prev || true
           if [ -d warehouse_shard_prev/raw ]; then
             mkdir -p warehouse/raw
             cp -rn warehouse_shard_prev/raw/* warehouse/raw/ || true
@@ -122,15 +165,18 @@ jobs:
       - name: Run shard scrape
         run: |
           EXTRA_ARGS=""
-          if [ -n "${{ inputs.resume_run_id }}" ]; then
+          if [ -n "${{ needs.discover.outputs.resume_run_id }}" ]; then
             EXTRA_ARGS="--retry-failed"
+          fi
+          if [ "${{ needs.discover.outputs.refresh_completed }}" = "true" ]; then
+            EXTRA_ARGS="$EXTRA_ARGS --refresh-completed"
           fi
           uv run python scripts/run_batch.py \
             --shard-index ${{ matrix.shard }} \
             --num-shards 20 \
-            --workers "${{ inputs.workers }}" \
-            --threads-per-worker "${{ inputs.threads_per_worker }}" \
-            --timeout-sec "${{ inputs.timeout_sec }}" \
+            --workers "${{ needs.discover.outputs.workers }}" \
+            --threads-per-worker "${{ needs.discover.outputs.threads_per_worker }}" \
+            --timeout-sec "${{ needs.discover.outputs.timeout_sec }}" \
             --max-batch-seconds 18000 \
             $EXTRA_ARGS || true
 
@@ -168,12 +214,12 @@ jobs:
           path: artifacts_tmp
 
       - name: Download prior shard artifacts (if resuming)
-        if: inputs.resume_run_id != ''
+        if: needs.discover.outputs.resume_run_id != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p prev_artifacts
-          gh run download "${{ inputs.resume_run_id }}" --repo "${{ github.repository }}" -p "shard-*" -D prev_artifacts || true
+          gh run download "${{ needs.discover.outputs.resume_run_id }}" --repo "${{ github.repository }}" -p "shard-*" -D prev_artifacts || true
 
       - name: Merge shards, build Parquet warehouse, audit & analyze
         run: |

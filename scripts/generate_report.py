@@ -7,6 +7,7 @@ import argparse
 import json
 import sqlite3
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from pathlib import Path
@@ -22,7 +23,7 @@ from matplotlib.axes import Axes
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from scripts import analyze_entropy
+from scripts import analyze_entropy, freeze_base_sample
 
 JsonDict = dict[str, object]
 
@@ -577,6 +578,7 @@ def generate_report(
     output_dir: Path | None = None,
     quarter: str | None = None,
     prev_analysis_path: Path | None = None,
+    base_sample_path: Path | None = None,
 ) -> tuple[Path, list[Path]]:
     """Generate the 6-section Quarterly Report Markdown and ggplot charts.
 
@@ -584,26 +586,44 @@ def generate_report(
     :param output_dir: Output directory for ``report_<quarter>.md`` and ``charts/``.
     :param quarter: Quarter label (e.g. ``2026_Q4``); defaults to current UTC quarter.
     :param prev_analysis_path: Optional prior-quarter ``entropy_analysis.json`` for QoQ deltas.
+    :param base_sample_path: Optional ``samples/base_sample.json`` path for longitudinal filtering.
     """
     resolved_warehouse = warehouse_dir or Path("warehouse")
     resolved_quarter = quarter or default_quarter()
     resolved_out = output_dir or (resolved_warehouse / "reports")
     charts_dir = resolved_out / "charts"
 
-    entropy_path = resolved_warehouse / "entropy_analysis.json"
-    if entropy_path.exists():
-        entropy = _as_dict(cast(object, json.loads(entropy_path.read_text(encoding="utf-8"))))
-    else:
-        entropy = analyze_entropy.analyze_entropy(warehouse_dir=resolved_warehouse, output_path=entropy_path)
-
     qoq: JsonDict | None = None
+    prev_entropy: JsonDict | None = None
     if prev_analysis_path is not None:
         if not prev_analysis_path.exists():
             raise FileNotFoundError(f"Missing prior entropy analysis: {prev_analysis_path}")
         prev_entropy = _as_dict(cast(object, json.loads(prev_analysis_path.read_text(encoding="utf-8"))))
-        qoq = compute_qoq_deltas(entropy, prev_entropy)
 
-    ctx = _fetch_report_context(resolved_warehouse, entropy, recent_months=3 if qoq is not None else None)
+    base_sample_meta: JsonDict | None = None
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        active_warehouse = resolved_warehouse
+        if base_sample_path is not None:
+            filtered_dir = Path(tmp_dir) / "filtered_warehouse"
+            base_sample_meta = freeze_base_sample.prepare_filtered_warehouse(
+                resolved_warehouse, base_sample_path, filtered_dir
+            )
+            active_warehouse = filtered_dir
+            entropy = analyze_entropy.analyze_entropy(
+                warehouse_dir=active_warehouse,
+                output_path=filtered_dir / "entropy_analysis.json",
+            )
+        else:
+            entropy_path = resolved_warehouse / "entropy_analysis.json"
+            if entropy_path.exists():
+                entropy = _as_dict(cast(object, json.loads(entropy_path.read_text(encoding="utf-8"))))
+            else:
+                entropy = analyze_entropy.analyze_entropy(warehouse_dir=resolved_warehouse, output_path=entropy_path)
+
+        if prev_entropy is not None:
+            qoq = compute_qoq_deltas(entropy, prev_entropy)
+
+        ctx = _fetch_report_context(active_warehouse, entropy, recent_months=3 if qoq is not None else None)
     overall = _as_dict(entropy.get("overall_source"))
     era_cmp = _as_dict(entropy.get("pre_llm_vs_ai_era"))
     pre_llm = _as_dict(era_cmp.get("pre_llm_2019_2022"))
@@ -929,6 +949,15 @@ def generate_report(
         ]
     )
 
+    if base_sample_meta is not None:
+        sha_short = str(base_sample_meta.get("base_sample_sha256", ""))[:12]
+        expected_n = base_sample_meta.get("expected_repos", 0)
+        lines.insert(
+            3,
+            f"_Longitudinal Base Sample: `{base_sample_meta.get('base_sample_id', 'base_sample')}` "
+            f"(`N={expected_n}`, `sha256={sha_short}`)._",
+        )
+
     report_text = "\n".join(lines)
     chart_svgs = [
         era_stem.with_suffix(".svg"),
@@ -950,18 +979,32 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     _ = parser.add_argument("--output-dir", type=Path, default=None)
     _ = parser.add_argument("--quarter", type=str, default=None)
     _ = parser.add_argument("--prev-analysis", type=Path, default=None)
+    _ = parser.add_argument(
+        "--base-sample",
+        type=str,
+        default=None,
+        help=(
+            "Optional base_sample.json path (defaults to samples/base_sample.json "
+            "if present; pass 'none' for full warehouse)."
+        ),
+    )
     return parser.parse_args(argv)
 
 
 def main() -> int:
     """Run quarterly report generation CLI."""
     args = parse_args()
+    base_sample = freeze_base_sample.resolve_base_sample_path(
+        cast(str | None, args.base_sample),
+        default_if_exists=True,
+    )
     try:
         report_path, chart_svgs = generate_report(
             warehouse_dir=cast(Path, args.warehouse_dir),
             output_dir=cast(Path | None, args.output_dir),
             quarter=cast(str | None, args.quarter),
             prev_analysis_path=cast(Path | None, args.prev_analysis),
+            base_sample_path=base_sample,
         )
     except (FileNotFoundError, ValueError, duckdb.Error) as error:
         print(f"[FAIL] Report generation failed: {error}", file=sys.stderr)

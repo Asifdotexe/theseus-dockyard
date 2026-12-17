@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import tempfile
 from collections import defaultdict
 from pathlib import Path
 from typing import cast
@@ -14,7 +15,7 @@ import duckdb
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from scripts import analyze_entropy, generate_report
+from scripts import analyze_entropy, freeze_base_sample, generate_report
 
 JsonDict = dict[str, object]
 
@@ -49,6 +50,7 @@ def export_observatory_json(
     out_dir: Path | None = None,
     quarter: str | None = None,
     prev_analysis_path: Path | None = None,
+    base_sample_path: Path | None = None,
 ) -> tuple[Path, list[Path]]:
     """Export ``index.json`` and per-repo ``repos/<slug>.json`` files for Theseus UI.
 
@@ -61,21 +63,38 @@ def export_observatory_json(
     resolved_out = out_dir or (resolved_warehouse / "observatory_export")
     resolved_quarter = quarter or generate_report.default_quarter()
 
-    snapshots_path = resolved_warehouse / "snapshots.parquet"
+    base_sample_meta: JsonDict | None = None
+    tmp_ctx = tempfile.TemporaryDirectory()
+    active_warehouse = resolved_warehouse
+    if base_sample_path is not None:
+        filtered_dir = Path(tmp_ctx.name) / "filtered_warehouse"
+        base_sample_meta = freeze_base_sample.prepare_filtered_warehouse(
+            resolved_warehouse, base_sample_path, filtered_dir
+        )
+        active_warehouse = filtered_dir
+
+    snapshots_path = active_warehouse / "snapshots.parquet"
     if not snapshots_path.exists():
+        tmp_ctx.cleanup()
         raise FileNotFoundError(f"Missing required Parquet table: {snapshots_path}")
 
-    entropy_path = resolved_warehouse / "entropy_analysis.json"
-    if entropy_path.exists():
-        entropy = _as_dict(cast(object, json.loads(entropy_path.read_text(encoding="utf-8"))))
+    if base_sample_path is not None:
+        entropy = analyze_entropy.analyze_entropy(
+            warehouse_dir=active_warehouse,
+            output_path=active_warehouse / "entropy_analysis.json",
+        )
     else:
-        entropy = analyze_entropy.analyze_entropy(warehouse_dir=resolved_warehouse, output_path=entropy_path)
+        entropy_path = resolved_warehouse / "entropy_analysis.json"
+        if entropy_path.exists():
+            entropy = _as_dict(cast(object, json.loads(entropy_path.read_text(encoding="utf-8"))))
+        else:
+            entropy = analyze_entropy.analyze_entropy(warehouse_dir=resolved_warehouse, output_path=entropy_path)
 
     runs_status = generate_report.load_runs_status(resolved_warehouse / "runs.db")
-    activity_path = resolved_warehouse / "snapshot_activity.parquet"
-    metadata_path = resolved_warehouse / "repos_metadata.parquet"
-    deps_path = resolved_warehouse / "dependencies.parquet"
-    fossils_path = resolved_warehouse / "fossils_metadata.parquet"
+    activity_path = active_warehouse / "snapshot_activity.parquet"
+    metadata_path = active_warehouse / "repos_metadata.parquet"
+    deps_path = active_warehouse / "dependencies.parquet"
+    fossils_path = active_warehouse / "fossils_metadata.parquet"
 
     with duckdb.connect() as conn:
         snap_rows = cast(
@@ -267,13 +286,17 @@ def export_observatory_json(
         "effective_age_timeseries": entropy.get("effective_age_timeseries", []),
         "repos": repos_index,
     }
+    if base_sample_meta is not None:
+        index_payload["base_sample"] = base_sample_meta
     if prev_analysis_path is not None:
         if not prev_analysis_path.exists():
+            tmp_ctx.cleanup()
             raise FileNotFoundError(f"Missing prior entropy analysis: {prev_analysis_path}")
         prev_entropy = _as_dict(cast(object, json.loads(prev_analysis_path.read_text(encoding="utf-8"))))
         index_payload["qoq_deltas"] = generate_report.compute_qoq_deltas(entropy, prev_entropy)
     index_path = resolved_out / "index.json"
     _write_compact_json(index_path, index_payload)
+    tmp_ctx.cleanup()
     return index_path, repo_files
 
 
@@ -284,6 +307,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     _ = parser.add_argument("--out-dir", type=Path, default=None)
     _ = parser.add_argument("--quarter", type=str, default=None)
     _ = parser.add_argument("--prev-analysis", type=Path, default=None)
+    _ = parser.add_argument("--base-sample", type=Path, default=None)
     return parser.parse_args(argv)
 
 
@@ -296,6 +320,7 @@ def main() -> int:
             out_dir=cast(Path | None, args.out_dir),
             quarter=cast(str | None, args.quarter),
             prev_analysis_path=cast(Path | None, args.prev_analysis),
+            base_sample_path=cast(Path | None, args.base_sample),
         )
     except (FileNotFoundError, duckdb.Error) as error:
         print(f"[FAIL] Observatory JSON export failed: {error}", file=sys.stderr)

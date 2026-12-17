@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import cast
@@ -18,7 +19,7 @@ matplotlib.use("Agg")
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from scripts import generate_report
+from scripts import freeze_base_sample, generate_report
 
 JsonDict = dict[str, object]
 
@@ -648,13 +649,23 @@ def generate_theseus_wrapped(
     warehouse_dir: Path | None = None,
     output_dir: Path | None = None,
     year: int = 2026,
+    base_sample_path: Path | None = None,
 ) -> tuple[Path, list[Path]]:
     """Generate the year-end Wrapped Markdown report and 4 SWD charts."""
     resolved_warehouse = warehouse_dir or Path("warehouse")
     resolved_out = output_dir or (resolved_warehouse / "reports")
     charts_dir = resolved_out / "wrapped_charts"
 
-    metrics = _fetch_wrapped_metrics(resolved_warehouse, year)
+    base_sample_meta: JsonDict | None = None
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        active_warehouse = resolved_warehouse
+        if base_sample_path is not None:
+            filtered_dir = Path(tmp_dir) / "filtered_warehouse"
+            base_sample_meta = freeze_base_sample.prepare_filtered_warehouse(
+                resolved_warehouse, base_sample_path, filtered_dir
+            )
+            active_warehouse = filtered_dir
+        metrics = _fetch_wrapped_metrics(active_warehouse, year)
     a_start, a_end = cast(tuple[str, str], metrics["a_range"])
     b_start, b_end = cast(tuple[str, str], metrics["b_range"])
     languages_yoy = cast(list[JsonDict], metrics["languages_yoy"])
@@ -774,6 +785,15 @@ def generate_theseus_wrapped(
         lines.append("| _None_ | _None_ | 0 |")
     lines.append("")
 
+    if base_sample_meta is not None:
+        sha_short = str(base_sample_meta.get("base_sample_sha256", ""))[:12]
+        expected_n = base_sample_meta.get("expected_repos", 0)
+        lines.insert(
+            2,
+            f"_Longitudinal Base Sample: `{base_sample_meta.get('base_sample_id', 'base_sample')}` "
+            f"(`N={expected_n}`, `sha256={sha_short}`)._",
+        )
+
     report_text = "\n".join(lines)
     svg_paths = [
         lang_stem.with_suffix(".svg"),
@@ -796,17 +816,31 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     _ = parser.add_argument("--warehouse-dir", type=Path, default=Path("warehouse"))
     _ = parser.add_argument("--output-dir", type=Path, default=None)
     _ = parser.add_argument("--year", type=int, default=2026)
+    _ = parser.add_argument(
+        "--base-sample",
+        type=str,
+        default=None,
+        help=(
+            "Optional base_sample.json path (defaults to samples/base_sample.json "
+            "if present; pass 'none' for full warehouse)."
+        ),
+    )
     return parser.parse_args(argv)
 
 
 def main() -> int:
     """Run year-end Wrapped generator CLI."""
     args = parse_args()
+    base_sample = freeze_base_sample.resolve_base_sample_path(
+        cast(str | None, args.base_sample),
+        default_if_exists=True,
+    )
     try:
         report_path, svgs = generate_theseus_wrapped(
             warehouse_dir=cast(Path, args.warehouse_dir),
             output_dir=cast(Path | None, args.output_dir),
             year=cast(int, args.year),
+            base_sample_path=base_sample,
         )
     except (FileNotFoundError, ValueError, duckdb.Error) as error:
         print(f"[FAIL] Wrapped generation failed: {error}", file=sys.stderr)
