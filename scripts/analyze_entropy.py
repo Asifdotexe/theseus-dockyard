@@ -13,6 +13,11 @@ from typing import cast
 
 import duckdb
 
+try:
+    from scripts.freeze_base_sample import load_base_sample_ids
+except ModuleNotFoundError:
+    from freeze_base_sample import load_base_sample_ids
+
 JsonDict = dict[str, object]
 
 CATEGORIES_OF_INTEREST = ("source", "test", "docs", "config_ci")
@@ -149,11 +154,26 @@ def _summarize_cohort_group(cohort_series: list[list[tuple[int, int]]]) -> JsonD
     }
 
 
+def _register_base_sample_table(
+    connection: duckdb.DuckDBPyConnection,
+    repo_ids: set[str] | None,
+) -> bool:
+    if repo_ids is None:
+        return False
+    _ = connection.execute("CREATE OR REPLACE TEMP TABLE base_sample_ids (repo_id VARCHAR)")
+    _ = connection.executemany(
+        "INSERT INTO base_sample_ids VALUES (?)",
+        [(repo_id,) for repo_id in sorted(repo_ids)],
+    )
+    return True
+
+
 def _fetch_cohort_rows(
     connection: duckdb.DuckDBPyConnection,
     snapshots_path: Path,
     activity_path: Path | None,
     exclude_bulk: bool,
+    has_base_sample: bool = False,
 ) -> list[tuple[str, str, str, int, int, int]]:
     bulk_join = ""
     bulk_where = ""
@@ -162,6 +182,7 @@ def _fetch_cohort_rows(
             f"LEFT JOIN '{activity_path.as_posix()}' a ON s.repo_id = a.repo_id AND s.snapshot_date = a.snapshot_date"
         )
         bulk_where = "AND COALESCE(a.is_bulk_event_suspected, FALSE) = FALSE"
+    sample_where = "AND s.repo_id IN (SELECT repo_id FROM base_sample_ids)" if has_base_sample else ""
 
     query = f"""
         SELECT
@@ -176,6 +197,7 @@ def _fetch_cohort_rows(
         WHERE s.file_category IN ('source', 'test', 'docs', 'config_ci')
           AND CAST(substr(s.snapshot_date, 1, 4) AS INTEGER) >= s.author_year
           {bulk_where}
+          {sample_where}
         GROUP BY s.repo_id, s.file_category, s.language, s.author_year, s.snapshot_date
         ORDER BY s.repo_id, s.file_category, s.author_year, s.snapshot_date
     """
@@ -215,7 +237,9 @@ def _group_series(
 def _compute_effective_age_timeseries(
     connection: duckdb.DuckDBPyConnection,
     snapshots_path: Path,
+    has_base_sample: bool = False,
 ) -> list[JsonDict]:
+    sample_where = "AND repo_id IN (SELECT repo_id FROM base_sample_ids)" if has_base_sample else ""
     rows = connection.execute(
         f"""
         SELECT
@@ -225,6 +249,7 @@ def _compute_effective_age_timeseries(
             SUM(line_count)::BIGINT AS total_source_lines
         FROM '{snapshots_path.as_posix()}'
         WHERE file_category = 'source'
+          {sample_where}
         GROUP BY snapshot_date
         ORDER BY snapshot_date
         """
@@ -242,11 +267,13 @@ def _compute_effective_age_timeseries(
 def analyze_entropy(
     warehouse_dir: Path | None = None,
     output_path: Path | None = None,
+    base_sample_path: Path | None = None,
 ) -> JsonDict:
     """Run cohort survival, half-life, era comparison, and sensitivity analysis.
 
     :param warehouse_dir: Directory containing ``snapshots.parquet`` and ``snapshot_activity.parquet``.
     :param output_path: Optional path to write ``entropy_analysis.json``.
+    :param base_sample_path: Optional path to ``samples/base_sample.json`` to filter longitudinal cohorts.
     """
     resolved_dir = warehouse_dir or Path("warehouse")
     snapshots_path = resolved_dir / "snapshots.parquet"
@@ -254,10 +281,28 @@ def analyze_entropy(
     if not snapshots_path.exists():
         raise FileNotFoundError(f"Missing required Parquet table: {snapshots_path}")
 
+    sample_ids: set[str] | None = None
+    sample_meta: JsonDict | None = None
+    if base_sample_path is not None:
+        sample_ids, sample_meta = load_base_sample_ids(base_sample_path)
+
     with duckdb.connect() as conn:
-        all_rows = _fetch_cohort_rows(conn, snapshots_path, activity_path, exclude_bulk=False)
-        clean_rows = _fetch_cohort_rows(conn, snapshots_path, activity_path, exclude_bulk=True)
-        age_series = _compute_effective_age_timeseries(conn, snapshots_path)
+        has_base_sample = _register_base_sample_table(conn, sample_ids)
+        all_rows = _fetch_cohort_rows(
+            conn, snapshots_path, activity_path, exclude_bulk=False, has_base_sample=has_base_sample
+        )
+        clean_rows = _fetch_cohort_rows(
+            conn, snapshots_path, activity_path, exclude_bulk=True, has_base_sample=has_base_sample
+        )
+        age_series = _compute_effective_age_timeseries(conn, snapshots_path, has_base_sample=has_base_sample)
+        present_repos_row = conn.execute(
+            f"""
+            SELECT COUNT(DISTINCT repo_id)::BIGINT
+            FROM '{snapshots_path.as_posix()}'
+            {"WHERE repo_id IN (SELECT repo_id FROM base_sample_ids)" if has_base_sample else ""}
+            """
+        ).fetchone()
+        present_repos = int(present_repos_row[0]) if present_repos_row else 0
 
     all_by_cat, all_by_lang = _group_series(all_rows)
     clean_by_cat, _ = _group_series(clean_rows)
@@ -305,6 +350,13 @@ def analyze_entropy(
             "delta_half_life_months": hl_delta,
         },
     }
+    if sample_meta is not None and sample_ids is not None:
+        result["base_sample"] = {
+            "base_sample_id": sample_meta.get("base_sample_id", "base_sample"),
+            "base_sample_sha256": sample_meta.get("base_sample_sha256", ""),
+            "expected_repos": len(sample_ids),
+            "present_snapshot_repos": present_repos,
+        }
 
     target_out = output_path or (resolved_dir / "entropy_analysis.json")
     target_out.parent.mkdir(parents=True, exist_ok=True)
@@ -320,6 +372,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Compute code survival curves, half-life, and era comparisons.")
     _ = parser.add_argument("--warehouse-dir", type=Path, default=Path("warehouse"))
     _ = parser.add_argument("--output", type=Path, default=None)
+    _ = parser.add_argument(
+        "--base-sample",
+        type=Path,
+        default=None,
+        help="Optional path to samples/base_sample.json to restrict cohorts to the fixed longitudinal sample.",
+    )
     return parser.parse_args(argv)
 
 
@@ -330,6 +388,7 @@ def main() -> int:
         result = analyze_entropy(
             warehouse_dir=cast(Path, args.warehouse_dir),
             output_path=cast(Path | None, args.output),
+            base_sample_path=cast(Path | None, args.base_sample),
         )
     except (FileNotFoundError, duckdb.Error) as error:
         print(f"[FAIL] Entropy analysis failed: {error}", file=sys.stderr)
