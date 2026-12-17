@@ -194,3 +194,65 @@ JOIN 'warehouse/repos_metadata.parquet' m ON a.repo_id = m.repo_id
 GROUP BY 1
 ORDER BY 1;
 
+-- 14. The actual vs expect sample --
+WITH target(stratum_language, language_group, lang_order, era_cohort, target_n) AS (
+    VALUES
+        ('python',        'Python',                   1, 'pre_2018',  25),
+        ('python',        'Python',                   1, '2019_2022', 25),
+        ('python',        'Python',                   1, '2023_2026', 25),
+        ('typescript_js', 'TypeScript / JavaScript',  2, 'pre_2018',  25),
+        ('typescript_js', 'TypeScript / JavaScript',  2, '2019_2022', 25),
+        ('typescript_js', 'TypeScript / JavaScript',  2, '2023_2026', 25),
+        ('rust',          'Rust',                     3, 'pre_2018',  15),
+        ('rust',          'Rust',                     3, '2019_2022', 20),
+        ('rust',          'Rust',                     3, '2023_2026', 25),
+        ('go',            'Go',                       4, 'pre_2018',  20),
+        ('go',            'Go',                       4, '2019_2022', 20),
+        ('go',            'Go',                       4, '2023_2026', 20),
+        ('systems',       'C / C++ / Java (Systems)', 5, 'pre_2018',  15),
+        ('systems',       'C / C++ / Java (Systems)', 5, '2019_2022', 10),
+        ('systems',       'C / C++ / Java (Systems)', 5, '2023_2026',  5)
+),
+actual AS (
+    SELECT stratum_language, era_cohort, COUNT(DISTINCT repo_id)::INTEGER AS actual_n
+    FROM 'warehouse/repos_metadata.parquet'
+    GROUP BY 1, 2
+),
+compare AS (
+    SELECT t.language_group, t.lang_order, t.era_cohort, t.target_n,
+           COALESCE(a.actual_n, 0) AS actual_n
+    FROM target t
+    LEFT JOIN actual a
+      ON a.stratum_language = t.stratum_language
+     AND a.era_cohort = t.era_cohort
+),
+wide AS (
+    SELECT
+        language_group AS "Primary Language",
+        lang_order,
+        SUM(CASE WHEN era_cohort = 'pre_2018'  THEN actual_n END) AS "Pre-2018 Actual",
+        SUM(CASE WHEN era_cohort = 'pre_2018'  THEN target_n END) AS "Pre-2018 Target",
+        SUM(CASE WHEN era_cohort = '2019_2022' THEN actual_n END) AS "2019-2022 Actual",
+        SUM(CASE WHEN era_cohort = '2019_2022' THEN target_n END) AS "2019-2022 Target",
+        SUM(CASE WHEN era_cohort = '2023_2026' THEN actual_n END) AS "2023-2026 Actual",
+        SUM(CASE WHEN era_cohort = '2023_2026' THEN target_n END) AS "2023-2026 Target",
+        SUM(actual_n) AS "Total Actual",
+        SUM(target_n) AS "Total Target"
+    FROM compare
+    GROUP BY language_group, lang_order
+    UNION ALL
+    SELECT
+        'Total', 999,
+        SUM(CASE WHEN era_cohort = 'pre_2018'  THEN actual_n END),
+        SUM(CASE WHEN era_cohort = 'pre_2018'  THEN target_n END),
+        SUM(CASE WHEN era_cohort = '2019_2022' THEN actual_n END),
+        SUM(CASE WHEN era_cohort = '2019_2022' THEN target_n END),
+        SUM(CASE WHEN era_cohort = '2023_2026' THEN actual_n END),
+        SUM(CASE WHEN era_cohort = '2023_2026' THEN target_n END),
+        SUM(actual_n),
+        SUM(target_n)
+    FROM compare
+)
+SELECT * EXCLUDE (lang_order)
+FROM wide
+ORDER BY lang_order;
