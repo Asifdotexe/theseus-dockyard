@@ -42,11 +42,11 @@ analyze:
 
 # Generate the 6-section Quarterly Report Markdown and ggplot charts
 report:
-    uv run python scripts/generate_report.py
+    uv run python scripts/generate_quarterly_report.py
 
 # Generate the Year-End Software Entropy Wrapped report and 4 SWD charts
 wrapped:
-    uv run python scripts/generate_theseus_wrapped.py --year 2026
+    uv run python scripts/generate_annual_report.py --year 2026
 
 # Export compact deterministic JSONs for Theseus Web Observatory
 export-ui:

@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="theseus-seal.png" alt="The Theseus Index Seal" width="140" />
+</p>
+
 # theseus-dockyard
 
 Auxiliary data-processing repository for [Theseus](https://github.com/Asifdotexe/Theseus) (work in progress).
@@ -13,7 +17,10 @@ Auxiliary data-processing repository for [Theseus](https://github.com/Asifdotexe
 | Start as a developer (already have Git, Rust, `uv`, `just`) | [Start as a developer](#start-as-a-developer) below |
 | First-time tool installation (macOS, Windows, Linux) | [Local setup guide](docs/LOCAL_SETUP.md) |
 | Run on a server, VPS, or container | [Server setup guide](docs/SERVER_SETUP.md) |
+| Generate quarterly & annual reports | [Reporting guide](docs/REPORTING_GUIDE.md) |
+| Understand which data goes where | [Data flow & artifact map](docs/DATA_FLOW.md) |
 | Inspect corpus metadata fields | [Data dictionary](docs/DATA_DICTIONARY.md) |
+| Review architecture & design decisions | [Decision log](docs/decision-list.md) |
 
 ---
 

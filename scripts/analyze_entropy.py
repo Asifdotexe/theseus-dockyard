@@ -174,6 +174,7 @@ def _fetch_cohort_rows(
     activity_path: Path | None,
     exclude_bulk: bool,
     has_base_sample: bool = False,
+    max_snapshot_date: str | None = None,
 ) -> list[tuple[str, str, str, int, int, int]]:
     bulk_join = ""
     bulk_where = ""
@@ -183,6 +184,7 @@ def _fetch_cohort_rows(
         )
         bulk_where = "AND COALESCE(a.is_bulk_event_suspected, FALSE) = FALSE"
     sample_where = "AND s.repo_id IN (SELECT repo_id FROM base_sample_ids)" if has_base_sample else ""
+    max_where = f"AND s.snapshot_date <= '{max_snapshot_date}'" if max_snapshot_date else ""
 
     query = f"""
         SELECT
@@ -198,6 +200,7 @@ def _fetch_cohort_rows(
           AND CAST(substr(s.snapshot_date, 1, 4) AS INTEGER) >= s.author_year
           {bulk_where}
           {sample_where}
+          {max_where}
         GROUP BY s.repo_id, s.file_category, s.language, s.author_year, s.snapshot_date
         ORDER BY s.repo_id, s.file_category, s.author_year, s.snapshot_date
     """
@@ -238,8 +241,10 @@ def _compute_effective_age_timeseries(
     connection: duckdb.DuckDBPyConnection,
     snapshots_path: Path,
     has_base_sample: bool = False,
+    max_snapshot_date: str | None = None,
 ) -> list[JsonDict]:
     sample_where = "AND repo_id IN (SELECT repo_id FROM base_sample_ids)" if has_base_sample else ""
+    max_where = f"AND snapshot_date <= '{max_snapshot_date}'" if max_snapshot_date else ""
     rows = connection.execute(
         f"""
         SELECT
@@ -250,6 +255,7 @@ def _compute_effective_age_timeseries(
         FROM '{snapshots_path.as_posix()}'
         WHERE file_category = 'source'
           {sample_where}
+          {max_where}
         GROUP BY snapshot_date
         ORDER BY snapshot_date
         """
@@ -268,12 +274,14 @@ def analyze_entropy(
     warehouse_dir: Path | None = None,
     output_path: Path | None = None,
     base_sample_path: Path | None = None,
+    max_snapshot_date: str | None = None,
 ) -> JsonDict:
     """Run cohort survival, half-life, era comparison, and sensitivity analysis.
 
     :param warehouse_dir: Directory containing ``snapshots.parquet`` and ``snapshot_activity.parquet``.
     :param output_path: Optional path to write ``entropy_analysis.json``.
     :param base_sample_path: Optional path to ``samples/base_sample.json`` to filter longitudinal cohorts.
+    :param max_snapshot_date: Optional inclusive ``YYYY-MM`` upper bound for historical quarter reconstruction.
     """
     resolved_dir = warehouse_dir or Path("warehouse")
     snapshots_path = resolved_dir / "snapshots.parquet"
@@ -289,17 +297,38 @@ def analyze_entropy(
     with duckdb.connect() as conn:
         has_base_sample = _register_base_sample_table(conn, sample_ids)
         all_rows = _fetch_cohort_rows(
-            conn, snapshots_path, activity_path, exclude_bulk=False, has_base_sample=has_base_sample
+            conn,
+            snapshots_path,
+            activity_path,
+            exclude_bulk=False,
+            has_base_sample=has_base_sample,
+            max_snapshot_date=max_snapshot_date,
         )
         clean_rows = _fetch_cohort_rows(
-            conn, snapshots_path, activity_path, exclude_bulk=True, has_base_sample=has_base_sample
+            conn,
+            snapshots_path,
+            activity_path,
+            exclude_bulk=True,
+            has_base_sample=has_base_sample,
+            max_snapshot_date=max_snapshot_date,
         )
-        age_series = _compute_effective_age_timeseries(conn, snapshots_path, has_base_sample=has_base_sample)
+        age_series = _compute_effective_age_timeseries(
+            conn,
+            snapshots_path,
+            has_base_sample=has_base_sample,
+            max_snapshot_date=max_snapshot_date,
+        )
+        where_clauses = []
+        if has_base_sample:
+            where_clauses.append("repo_id IN (SELECT repo_id FROM base_sample_ids)")
+        if max_snapshot_date:
+            where_clauses.append(f"snapshot_date <= '{max_snapshot_date}'")
+        where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
         present_repos_row = conn.execute(
             f"""
             SELECT COUNT(DISTINCT repo_id)::BIGINT
             FROM '{snapshots_path.as_posix()}'
-            {"WHERE repo_id IN (SELECT repo_id FROM base_sample_ids)" if has_base_sample else ""}
+            {where_sql}
             """
         ).fetchone()
         present_repos = int(present_repos_row[0]) if present_repos_row else 0
@@ -378,6 +407,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help="Optional path to samples/base_sample.json to restrict cohorts to the fixed longitudinal sample.",
     )
+    _ = parser.add_argument(
+        "--max-snapshot",
+        type=str,
+        default=None,
+        help="Optional inclusive YYYY-MM upper bound for historical quarter reconstruction (e.g. 2025-12).",
+    )
     return parser.parse_args(argv)
 
 
@@ -389,6 +424,7 @@ def main() -> int:
             warehouse_dir=cast(Path, args.warehouse_dir),
             output_path=cast(Path | None, args.output),
             base_sample_path=cast(Path | None, args.base_sample),
+            max_snapshot_date=cast(str | None, args.max_snapshot),
         )
     except (FileNotFoundError, duckdb.Error) as error:
         print(f"[FAIL] Entropy analysis failed: {error}", file=sys.stderr)

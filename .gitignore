@@ -228,3 +228,4 @@ warehouse/
 *.json.zst
 engine/target/
 warehouse-stale/
+docs/decision-list.md
