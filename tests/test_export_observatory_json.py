@@ -9,7 +9,7 @@ from typing import cast
 import duckdb
 
 from scripts import export_observatory_json
-from tests.test_generate_report import build_synthetic_warehouse
+from tests.test_generate_quarterly_report import build_synthetic_warehouse
 
 
 def test_export_observatory_json_deterministic_and_safe(tmp_path: Path) -> None:

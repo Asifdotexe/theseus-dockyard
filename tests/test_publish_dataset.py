@@ -10,7 +10,7 @@ import duckdb
 import pytest
 
 from scripts import publish_dataset
-from tests.test_generate_report import build_synthetic_warehouse
+from tests.test_generate_quarterly_report import build_synthetic_warehouse
 
 
 def _add_remaining_required_tables(warehouse_dir: Path) -> None:

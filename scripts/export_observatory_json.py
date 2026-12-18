@@ -15,7 +15,7 @@ import duckdb
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from scripts import analyze_entropy, freeze_base_sample, generate_report
+from scripts import analyze_entropy, freeze_base_sample, generate_quarterly_report
 
 JsonDict = dict[str, object]
 
@@ -61,7 +61,7 @@ def export_observatory_json(
     """
     resolved_warehouse = warehouse_dir or Path("warehouse")
     resolved_out = out_dir or (resolved_warehouse / "observatory_export")
-    resolved_quarter = quarter or generate_report.default_quarter()
+    resolved_quarter = quarter or generate_quarterly_report.default_quarter()
 
     base_sample_meta: JsonDict | None = None
     tmp_ctx = tempfile.TemporaryDirectory()
@@ -90,7 +90,7 @@ def export_observatory_json(
         else:
             entropy = analyze_entropy.analyze_entropy(warehouse_dir=resolved_warehouse, output_path=entropy_path)
 
-    runs_status = generate_report.load_runs_status(resolved_warehouse / "runs.db")
+    runs_status = generate_quarterly_report.load_runs_status(resolved_warehouse / "runs.db")
     activity_path = active_warehouse / "snapshot_activity.parquet"
     metadata_path = active_warehouse / "repos_metadata.parquet"
     deps_path = active_warehouse / "dependencies.parquet"
@@ -293,7 +293,7 @@ def export_observatory_json(
             tmp_ctx.cleanup()
             raise FileNotFoundError(f"Missing prior entropy analysis: {prev_analysis_path}")
         prev_entropy = _as_dict(cast(object, json.loads(prev_analysis_path.read_text(encoding="utf-8"))))
-        index_payload["qoq_deltas"] = generate_report.compute_qoq_deltas(entropy, prev_entropy)
+        index_payload["qoq_deltas"] = generate_quarterly_report.compute_qoq_deltas(entropy, prev_entropy)
     index_path = resolved_out / "index.json"
     _write_compact_json(index_path, index_payload)
     tmp_ctx.cleanup()

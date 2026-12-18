@@ -1,17 +1,17 @@
-"""End-to-end synthetic warehouse tests for scripts/generate_report.py."""
+"""End-to-end synthetic warehouse tests for scripts/generate_quarterly_report.py."""
 
 from __future__ import annotations
 
 import json
 import math
+import re
 import sqlite3
-import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import cast
 
 import duckdb
 
-from scripts import analyze_entropy, generate_report
+from scripts import analyze_entropy, generate_quarterly_report
 
 
 def _add_months(start_year: int, start_month: int, offset: int) -> str:
@@ -91,35 +91,70 @@ def build_synthetic_warehouse(warehouse_dir: Path) -> None:
             )
 
 
-def test_generate_report_all_sections_parity_and_valid_svgs(tmp_path: Path) -> None:
+def test_generate_report_academic_paper_and_valid_pngs(tmp_path: Path) -> None:
     warehouse_dir = tmp_path / "warehouse"
     build_synthetic_warehouse(warehouse_dir)
     entropy = analyze_entropy.analyze_entropy(warehouse_dir=warehouse_dir)
 
-    report_path, svg_paths = generate_report.generate_report(
+    report_path, png_paths = generate_quarterly_report.generate_quarterly_report(
         warehouse_dir=warehouse_dir,
         quarter="2026_Q4",
+        asset_prefix="../assets/notes_assets/entropy-2026-q4",
     )
     assert report_path.exists()
     text = report_path.read_text(encoding="utf-8")
 
-    for section in range(1, 7):
-        assert f"## {section}." in text
-    assert "7 completed, 1 partial" in text
+    assert text.startswith("---\nlayout: post\n")
+    assert 'title: "The Theseus Index: Empirical Code Longevity & Churn (2026 Q4)"' in text
+    assert "<svg xmlns=" in text
+    assert "QUARTERLY REPORT · 2026 Q4" in text
+    assert "author: Asif Sayyed\n" in text
+    assert "  - yearly\n  - theseus\n" in text
+    assert "<style>\n.post-header h1 {" in text
+    for heading in (
+        "## Abstract",
+        "## 1. Introduction",
+        "## 2. Related Work and Background",
+        "## 3. Methodology and System Design",
+        "### 3.5 Metric and Layer Definitions",
+        "## 4. Empirical Results",
+        "## 5. Quarterly Shift Checks and Reproduction",
+        "### 5.2 Reproduction Steps",
+        "## 6. Discussion and Threats to Validity",
+        "### 6.1 Implications for Practitioners and Researchers",
+        "## 7. Conclusion and Reproducibility",
+        "## References",
+    ):
+        assert heading in text
+    assert "vs. Prior" in text
+    assert "scripts/generate_quarterly_report.py" in text
+    assert "1,000 lines of Python in 2021" in text
+    assert "right-censoring" in text
+    assert "$$S_c(t)" in text
+    assert "Figure 1" in text
+    assert "Figure 6" in text
+    assert "Table 1" in text
+
+    sidenote_ids = re.findall(r'\{%\s*sidenote\s+"([a-z0-9-]+)"\s*%\}', text)
+    assert len(sidenote_ids) >= 4
+    assert len(sidenote_ids) == len(set(sidenote_ids))
+    assert len(sidenote_ids) == len(re.findall(r"\{%\s*endsidenote\s*%\}", text))
 
     overall = cast(dict[str, object], entropy["overall_source"])
     hl = cast(float, overall["half_life_months"])
     assert f"{hl:.2f} months" in text
 
-    assert len(svg_paths) == 3
-    for svg in svg_paths:
-        assert svg.exists()
-        assert svg.with_suffix(".png").exists()
-        root = ET.fromstring(svg.read_text(encoding="utf-8"))
-        assert root.tag.endswith("svg")
-    assert "AI-Era" in svg_paths[0].read_text(encoding="utf-8")
-    assert "Python" in svg_paths[1].read_text(encoding="utf-8")
-    assert "source" in svg_paths[2].read_text(encoding="utf-8")
+    assert len(png_paths) == 6
+    assert "../assets/notes_assets/entropy-2026-q4/effective_age_trend.png" in text
+    assert "../assets/notes_assets/entropy-2026-q4/language_test_ratio.png" in text
+    assert "../assets/notes_assets/entropy-2026-q4/category_ratios_trend.png" in text
+    assert ".svg" not in text
+    for png in png_paths:
+        assert png.exists()
+        assert not png.with_suffix(".svg").exists()
+        assert png.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+    assert generate_quarterly_report.format_lang_label("csharp") == "C#"
+    assert generate_quarterly_report.format_lang_label("cpp") == "C++"
 
 
 def test_generate_report_quarterly_qoq_mode_and_3m_window(tmp_path: Path) -> None:
@@ -157,7 +192,7 @@ def test_generate_report_quarterly_qoq_mode_and_3m_window(tmp_path: Path) -> Non
         encoding="utf-8",
     )
 
-    qoq_report, _ = generate_report.generate_report(
+    qoq_report, _ = generate_quarterly_report.generate_quarterly_report(
         warehouse_dir=warehouse_dir,
         output_dir=warehouse_dir / "qoq_reports",
         quarter="2027_Q1",
@@ -168,4 +203,5 @@ def test_generate_report_quarterly_qoq_mode_and_3m_window(tmp_path: Path) -> Non
     assert "+1.50 mo" in qoq_text
     assert "-0.50 mo" in qoq_text
     assert "latest 3-month quarter window" in qoq_text
+    assert "## 5. Quarterly Shift Checks and Reproduction" in qoq_text
     assert "org/old-spike" not in qoq_text

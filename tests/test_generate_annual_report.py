@@ -1,13 +1,13 @@
-"""Equal-horizon and poisoned-December exclusion tests for scripts/generate_theseus_wrapped.py."""
+"""Equal-horizon and poisoned-December exclusion tests for scripts/generate_annual_report.py."""
 
 from __future__ import annotations
 
-import xml.etree.ElementTree as ET
+import re
 from pathlib import Path
 
 import duckdb
 
-from scripts import generate_theseus_wrapped
+from scripts import generate_annual_report
 
 
 def _add_months(start_year: int, start_month: int, offset: int) -> str:
@@ -16,7 +16,7 @@ def _add_months(start_year: int, start_month: int, offset: int) -> str:
 
 
 def test_compute_horizon_windows_equal_12_months() -> None:
-    sample_a, sample_b = generate_theseus_wrapped.compute_horizon_windows(2026)
+    sample_a, sample_b = generate_annual_report.compute_horizon_windows(2026)
     assert sample_a == ("2024-12", "2025-11")
     assert sample_b == ("2025-12", "2026-11")
 
@@ -83,12 +83,42 @@ def test_generate_theseus_wrapped_excludes_partial_december_and_renders_svgs(tmp
             f"COPY deps TO '{(warehouse_dir / 'dependencies.parquet').as_posix()}' (FORMAT PARQUET, COMPRESSION ZSTD)"
         )
 
-    report_path, svgs = generate_theseus_wrapped.generate_theseus_wrapped(
+    report_path, pngs = generate_annual_report.generate_annual_report(
         warehouse_dir=warehouse_dir,
         year=2026,
+        asset_prefix="../assets/notes_assets/wrapped-2026",
     )
     assert report_path.exists()
     text = report_path.read_text(encoding="utf-8")
+
+    assert text.startswith("---\nlayout: post\n")
+    assert 'title: "The Theseus Index: 2026 Wrapped (Annual Year-over-Year Analysis)"' in text
+    assert "<svg xmlns=" in text
+    assert "ANNUAL WRAPPED · 2026" in text
+    assert "The Theseus Index: 2026 Wrapped" in text
+    assert "author: Asif Sayyed\n" in text
+    assert "  - yearly\n  - theseus\n" in text
+    assert "<style>\n.post-header h1 {" in text
+    for heading in (
+        "## Abstract",
+        "## 1. Introduction",
+        "### 1.1 Metric and Size-Tier Definitions",
+        "## 2. Methodology: Equal-Horizon Matched Cohort Design",
+        "## 3. Empirical Findings",
+        "### 3.7 Confirmatory Hypotheses (H1-H6)",
+        "## 4. Discussion and Threats to Validity",
+        "## 5. Conclusion and Reproducibility",
+        "### 5.1 Reproduction Steps",
+        "## References",
+    ):
+        assert heading in text
+    assert "**H1**" in text
+    assert "scripts/evaluate_hypotheses.py" in text
+
+    sidenote_ids = re.findall(r'\{%\s*sidenote\s+"([a-z0-9-]+)"\s*%\}', text)
+    assert len(sidenote_ids) >= 3
+    assert len(sidenote_ids) == len(set(sidenote_ids))
+    assert len(sidenote_ids) == len(re.findall(r"\{%\s*endsidenote\s*%\}", text))
 
     assert "org/poison-december" not in text
     assert "Haskell" not in text
@@ -98,9 +128,11 @@ def test_generate_theseus_wrapped_excludes_partial_december_and_renders_svgs(tmp
     assert "Small (<10k lines)" in text
     assert "Large (100k-1M)" in text
 
-    assert len(svgs) == 4
-    for svg in svgs:
-        assert svg.exists()
-        assert svg.with_suffix(".png").exists()
-        root = ET.fromstring(svg.read_text(encoding="utf-8"))
-        assert root.tag.endswith("svg")
+    assert len(pngs) == 6
+    assert "../assets/notes_assets/wrapped-2026/wrapped_stack_migrations.png" in text
+    assert "../assets/notes_assets/wrapped-2026/wrapped_dependency_bloat.png" in text
+    assert ".svg" not in text
+    for png in pngs:
+        assert png.exists()
+        assert not png.with_suffix(".svg").exists()
+        assert png.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
