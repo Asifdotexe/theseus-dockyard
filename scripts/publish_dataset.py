@@ -177,8 +177,8 @@ def build_datapackage(tag: str, summaries: list[TableSummary]) -> JsonDict:
             }
         )
     return {
-        "name": "theseus-code-entropy",
-        "title": f"Theseus Dockyard Code Entropy Dataset ({tag})",
+        "name": "theseus-warehouse",
+        "title": f"The Theseus Index Dataset ({tag})",
         "version": tag,
         "licenses": [{"name": "CC-BY-4.0", "title": "Creative Commons Attribution 4.0"}],
         "resources": resources,
@@ -203,7 +203,7 @@ def build_dataset_card(tag: str, summaries: list[TableSummary], zenodo_doi: str 
     lines: list[str] = [
         "---",
         "license: cc-by-4.0",
-        "pretty_name: Theseus Dockyard Code Entropy Dataset",
+        "pretty_name: The Theseus Index Dataset",
         "task_categories:",
         "  - tabular-classification",
         "tags:",
@@ -214,10 +214,10 @@ def build_dataset_card(tag: str, summaries: list[TableSummary], zenodo_doi: str 
         *configs_lines,
         "---",
         "",
-        f"# Theseus Dockyard Code Entropy Dataset ({tag})",
+        f"# The Theseus Index Dataset ({tag})",
         "",
         "Monthly `git blame` cohort survival, commit activity, dependency manifests, and code fossil "
-        + "metadata across stratified open-source repositories.",
+        + "metadata across stratified open-source repositories (The Theseus Index).",
         "",
         "## Release Metadata",
         f"- **Version:** `{tag}`",
@@ -267,10 +267,11 @@ def publish_to_zenodo(
 
     metadata_payload = {
         "metadata": {
-            "title": f"Theseus Dockyard Code Entropy Dataset ({tag})",
+            "title": f"The Theseus Index Dataset ({tag})",
             "upload_type": "dataset",
             "description": (
-                "Empirical monthly git-blame code survival and repository telemetry across open-source projects."
+                "Empirical monthly git-blame code survival, hypothesis evaluation inputs, and repository "
+                "telemetry across stratified open-source projects (The Theseus Index)."
             ),
             "creators": [{"name": "Sayyed, Asif", "affiliation": "theseus-dockyard"}],
             "version": tag,
@@ -319,7 +320,7 @@ def publish_dataset(
     warehouse_dir: Path | None = None,
     release_dir: Path | None = None,
     tag: str | None = None,
-    hf_repo_id: str = "Asifdotexe/theseus-code-entropy",
+    hf_repo_id: str = "Asifdotexe/theseus-warehouse",
     dry_run: bool = False,
     sandbox: bool = True,
     private_hf: bool = True,
@@ -383,7 +384,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     _ = parser.add_argument("--warehouse-dir", type=Path, default=Path("warehouse"))
     _ = parser.add_argument("--release-dir", type=Path, default=None)
     _ = parser.add_argument("--tag", type=str, default=None)
-    _ = parser.add_argument("--hf-repo-id", type=str, default="Asifdotexe/theseus-code-entropy")
+    _ = parser.add_argument("--hf-repo-id", type=str, default="Asifdotexe/theseus-warehouse")
     _ = parser.add_argument("--dry-run", action="store_true")
     _ = parser.add_argument("--public-hf", action="store_true")
     return parser.parse_args(argv)
