@@ -137,6 +137,6 @@ def test_publish_dataset_dry_run_and_mocked_zenodo_hf(tmp_path: Path) -> None:
         hf_upload_fn=fake_hf_upload,
     )
     assert live_res["zenodo_doi"] == "10.5072/zenodo.999"
-    assert live_res["hf_url"] == "https://huggingface.co/datasets/Asifdotexe/theseus-code-entropy"
+    assert live_res["hf_url"] == "https://huggingface.co/datasets/Asifdotexe/theseus-warehouse"
     assert "10.5072/zenodo.999" in uploaded_readme["text"]
     assert any("sandbox.zenodo.org" in call for call in seen_urls)
