@@ -135,9 +135,7 @@ def freeze_base_sample(
     non_empty_snapshot_repos = 0
     if snapshots_path.exists():
         with duckdb.connect() as conn:
-            row = conn.execute(
-                f"SELECT COUNT(DISTINCT repo_id)::BIGINT FROM '{snapshots_path.as_posix()}'"
-            ).fetchone()
+            row = conn.execute(f"SELECT COUNT(DISTINCT repo_id)::BIGINT FROM '{snapshots_path.as_posix()}'").fetchone()
             non_empty_snapshot_repos = int(row[0]) if row else 0
 
     payload: JsonDict = {

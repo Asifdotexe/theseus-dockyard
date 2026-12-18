@@ -1312,8 +1312,7 @@ def generate_annual_report(
             "## References",
             '[1] M. M. Lehman, "Programs, life cycles, and laws of software evolution," '
             + "Proc. IEEE, vol. 68, no. 9, pp. 1060-1076, Sep. 1980.",
-            '[2] R. Bird et al., "The promises and perils of mining Git," '
-            + "in Proc. MSR, 2009, pp. 1-10.",
+            '[2] R. Bird et al., "The promises and perils of mining Git," ' + "in Proc. MSR, 2009, pp. 1-10.",
             '[3] A. Sayyed, "Project Theseus: Stratified Open-Source Code Survival Dataset and Engine," '
             + "GitHub, 2026.",
             "",

@@ -45,8 +45,7 @@ def render_theseus_banner_svg(
     for idx in range(12):
         angle = idx * 30
         tick_lines.append(
-            f'<line x1="0" y1="-94" x2="0" y2="-88" stroke="#9CA3AF" stroke-width="1.5" '
-            f'transform="rotate({angle})"/>'
+            f'<line x1="0" y1="-94" x2="0" y2="-88" stroke="#9CA3AF" stroke-width="1.5" transform="rotate({angle})"/>'
         )
     ticks_svg = "".join(tick_lines)
 

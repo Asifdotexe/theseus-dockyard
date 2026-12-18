@@ -359,14 +359,10 @@ def evaluate_hypotheses(
 
     # H4: Small (<10k) vs Large/Monorepo (>=100k) 12m source survival
     small_12m = [
-        repo_mean_source[r]
-        for r in repo_mean_source
-        if r in repo_initial_lines and repo_initial_lines[r] < 10_000
+        repo_mean_source[r] for r in repo_mean_source if r in repo_initial_lines and repo_initial_lines[r] < 10_000
     ]
     large_12m = [
-        repo_mean_source[r]
-        for r in repo_mean_source
-        if r in repo_initial_lines and repo_initial_lines[r] >= 100_000
+        repo_mean_source[r] for r in repo_mean_source if r in repo_initial_lines and repo_initial_lines[r] >= 100_000
     ]
     h4 = _two_group_hypothesis(
         hyp_id="H4",

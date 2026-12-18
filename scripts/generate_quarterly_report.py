@@ -1570,8 +1570,7 @@ def generate_quarterly_report(
             + 'GitHub Copilot," arXiv:2302.06590, 2023.',
             '[6] A. Ziegler et al., "Measuring GitHub Copilot\'s impact on productivity," '
             + "Commun. ACM, vol. 67, no. 3, pp. 54-63, Mar. 2024.",
-            '[7] R. Bird et al., "The promises and perils of mining Git," '
-            + "in Proc. MSR, 2009, pp. 1-10.",
+            '[7] R. Bird et al., "The promises and perils of mining Git," ' + "in Proc. MSR, 2009, pp. 1-10.",
             '[8] A. Sayyed, "Project Theseus: Stratified Open-Source Code Survival Dataset and Engine," '
             + "GitHub, 2026.",
             "",
