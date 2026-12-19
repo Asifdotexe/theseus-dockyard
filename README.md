@@ -64,5 +64,6 @@
 If you use the dataset or **The Theseus Index** reports in your work, please cite:
 
 ```text
-Sayyed, A. (2026) "The Theseus Index Dataset (v2026.Q4)". Zenodo. Available at: https://doi.org/10.5281/zenodo.25393776.
+Sayyed, A. (2026) "The Theseus Index Dataset (v2026.Q4.1)". Zenodo. 
+Available at: https://doi.org/10.5281/zenodo.25393776.
 ```
