@@ -1225,7 +1225,10 @@ fn main() {
             error!("Commit-header telemetry scan failed: {e}");
             exit(1);
         });
-        info!("Wrote {months} monthly commit-telemetry records to {:?}", out_path);
+        info!(
+            "Wrote {months} monthly commit-telemetry records to {:?}",
+            out_path
+        );
         return;
     }
 

@@ -181,7 +181,9 @@ const NON_AI_BOT_PATTERNS: &[&str] = &[
 ];
 
 fn is_non_ai_bot(text_lower: &str) -> bool {
-    NON_AI_BOT_PATTERNS.iter().any(|pat| text_lower.contains(pat))
+    NON_AI_BOT_PATTERNS
+        .iter()
+        .any(|pat| text_lower.contains(pat))
 }
 
 fn match_ai_family(text_lower: &str) -> Option<&'static str> {
@@ -315,11 +317,7 @@ fn classify_ai_commit(
 fn parse_conventional_prefix(subject_lower: &str) -> Option<&'static str> {
     let colon_idx = subject_lower.find(':')?;
     let head = subject_lower[..colon_idx].trim();
-    let kind = head
-        .split('(')
-        .next()
-        .unwrap_or("")
-        .trim_end_matches('!');
+    let kind = head.split('(').next().unwrap_or("").trim_end_matches('!');
     match kind {
         "feat" => Some("feat"),
         "fix" => Some("fix"),
@@ -350,7 +348,14 @@ fn has_pr_reference(text: &str) -> bool {
 }
 
 fn has_issue_closing_kw(msg_lower: &str) -> bool {
-    for kw in ["fixes #", "fix #", "closes #", "close #", "resolves #", "resolve #"] {
+    for kw in [
+        "fixes #",
+        "fix #",
+        "closes #",
+        "close #",
+        "resolves #",
+        "resolve #",
+    ] {
         if msg_lower.contains(kw) {
             return true;
         }
@@ -416,8 +421,13 @@ pub fn scan_commit_headers(repo: &Repository, out_path: &Path) -> Result<usize, 
         let message = commit.message().unwrap_or("");
         acc.total_msg_chars += message.len() as u64;
 
-        let (ai_family, is_ai_co, is_ai_bot, is_human_co) =
-            classify_ai_commit(author_name, author_email, committer_name, committer_email, message);
+        let (ai_family, is_ai_co, is_ai_bot, is_human_co) = classify_ai_commit(
+            author_name,
+            author_email,
+            committer_name,
+            committer_email,
+            message,
+        );
         if let Some(fam) = ai_family {
             acc.ai_commits_in_month += 1;
             *acc.ai_agents.entry(fam).or_insert(0) += 1;
@@ -452,7 +462,11 @@ pub fn scan_commit_headers(repo: &Repository, out_path: &Path) -> Result<usize, 
         let has_pr = has_pr_reference(subject);
         if has_pr {
             acc.pr_linked_commits_in_month += 1;
-            if message.lines().skip(1).any(|l| l.trim_start().starts_with("* ")) {
+            if message
+                .lines()
+                .skip(1)
+                .any(|l| l.trim_start().starts_with("* "))
+            {
                 acc.squash_commits_in_month += 1;
             }
         }
@@ -474,14 +488,14 @@ pub fn scan_commit_headers(repo: &Repository, out_path: &Path) -> Result<usize, 
         }
 
         let offset_secs = author.when().offset_minutes().saturating_mul(60);
-        if let Some(tz) = FixedOffset::east_opt(offset_secs) {
-            if let Some(local_dt) = tz.timestamp_opt(author.when().seconds(), 0).single() {
-                if matches!(local_dt.weekday(), Weekday::Sat | Weekday::Sun) {
-                    acc.weekend_commits_in_month += 1;
-                }
-                if local_dt.hour() < 5 {
-                    acc.late_night_commits_in_month += 1;
-                }
+        if let Some(tz) = FixedOffset::east_opt(offset_secs)
+            && let Some(local_dt) = tz.timestamp_opt(author.when().seconds(), 0).single()
+        {
+            if matches!(local_dt.weekday(), Weekday::Sat | Weekday::Sun) {
+                acc.weekend_commits_in_month += 1;
+            }
+            if local_dt.hour() < 5 {
+                acc.late_night_commits_in_month += 1;
             }
         }
 
@@ -551,11 +565,14 @@ pub fn scan_commit_headers(repo: &Repository, out_path: &Path) -> Result<usize, 
             active_coding_days_in_month: acc.active_days.len() as u32,
             avg_commit_msg_chars: avg_chars,
         };
-        let line = serde_json::to_string(&row).map_err(|e| git2::Error::from_str(&e.to_string()))?;
+        let line =
+            serde_json::to_string(&row).map_err(|e| git2::Error::from_str(&e.to_string()))?;
         writeln!(writer, "{line}").map_err(|e| git2::Error::from_str(&e.to_string()))?;
         written += 1;
     }
-    writer.flush().map_err(|e| git2::Error::from_str(&e.to_string()))?;
+    writer
+        .flush()
+        .map_err(|e| git2::Error::from_str(&e.to_string()))?;
     Ok(written)
 }
 
@@ -621,7 +638,10 @@ mod tests {
 
     #[test]
     fn parses_conventional_and_pr_refs() {
-        assert_eq!(parse_conventional_prefix("feat(api)!: breaking"), Some("feat"));
+        assert_eq!(
+            parse_conventional_prefix("feat(api)!: breaking"),
+            Some("feat")
+        );
         assert_eq!(parse_conventional_prefix("fix: bug"), Some("fix"));
         assert_eq!(parse_conventional_prefix("random commit"), None);
         assert!(has_pr_reference("Add feature (#142)"));
