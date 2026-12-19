@@ -256,3 +256,168 @@ wide AS (
 SELECT * EXCLUDE (lang_order)
 FROM wide
 ORDER BY lang_order;
+
+-- =============================================================================
+-- AI-COMMIT & COMMIT-HEADER TELEMETRY EXPLORATION (warehouse/ai_commits.parquet)
+-- =============================================================================
+
+-- A1. Monthly AI adoption curve (2023-01 to 2026-12): co-authored vs. autonomous AI bots
+SELECT
+    snapshot_date,
+    COUNT(DISTINCT repo_id) AS repos_active,
+    COUNT(DISTINCT CASE WHEN ai_commits_in_month > 0 THEN repo_id END) AS repos_with_ai,
+    SUM(total_commits)::BIGINT AS total_commits,
+    SUM(ai_commits_in_month)::BIGINT AS ai_commits,
+    SUM(ai_coauthored_commits)::BIGINT AS ai_coauthored,
+    SUM(ai_bot_commits)::BIGINT AS ai_bot,
+    ROUND(100.0 * SUM(ai_commits_in_month) / NULLIF(SUM(total_commits), 0), 3) AS ai_commit_pct
+FROM 'warehouse/ai_commits.parquet'
+WHERE snapshot_date >= '2023-01'
+GROUP BY snapshot_date
+ORDER BY snapshot_date;
+
+-- A2. AI agent family market share unpacked from ai_agent_json
+WITH unpacked AS (
+    SELECT
+        repo_id,
+        snapshot_date,
+        j.key AS agent_family,
+        CAST(j.value AS BIGINT) AS commits
+    FROM 'warehouse/ai_commits.parquet',
+         LATERAL json_each(ai_agent_json) AS j
+    WHERE ai_commits_in_month > 0
+)
+SELECT
+    agent_family,
+    COUNT(DISTINCT repo_id) AS distinct_repos,
+    SUM(commits)::BIGINT AS total_ai_commits,
+    ROUND(100.0 * SUM(commits) / NULLIF(SUM(SUM(commits)) OVER (), 0), 2) AS share_of_ai_pct
+FROM unpacked
+GROUP BY agent_family
+ORDER BY total_ai_commits DESC;
+
+-- A3. AI adoption by primary_language and era_cohort (2023-2026 commits)
+SELECT
+    m.stratum_language,
+    m.era_cohort,
+    COUNT(DISTINCT a.repo_id) AS repos,
+    SUM(a.total_commits)::BIGINT AS total_commits,
+    SUM(a.ai_commits_in_month)::BIGINT AS ai_commits,
+    ROUND(100.0 * SUM(a.ai_commits_in_month) / NULLIF(SUM(a.total_commits), 0), 3) AS ai_pct,
+    ROUND(100.0 * SUM(a.ai_coauthored_commits) / NULLIF(SUM(a.total_commits), 0), 3) AS coauthored_pct,
+    ROUND(100.0 * SUM(a.ai_bot_commits) / NULLIF(SUM(a.total_commits), 0), 3) AS ai_bot_pct
+FROM 'warehouse/ai_commits.parquet' a
+JOIN 'warehouse/repos_metadata.parquet' m ON a.repo_id = m.repo_id
+WHERE a.snapshot_date >= '2023-01'
+GROUP BY m.stratum_language, m.era_cohort
+ORDER BY ai_pct DESC;
+
+-- A4. Commit hygiene, reverts, signing & burstiness: Zero-AI vs. Low-AI vs. High-AI (>=10%) repo-months (2023+)
+WITH bucketed AS (
+    SELECT
+        *,
+        CASE
+            WHEN ai_commits_in_month = 0 THEN '01_zero_ai (0%)'
+            WHEN 100.0 * ai_commits_in_month / NULLIF(total_commits, 0) < 10.0 THEN '02_low_ai (<10%)'
+            ELSE '03_high_ai (>=10%)'
+        END AS ai_tier
+    FROM 'warehouse/ai_commits.parquet'
+    WHERE snapshot_date >= '2023-01' AND total_commits > 0
+)
+SELECT
+    ai_tier,
+    COUNT(*) AS repo_months,
+    SUM(total_commits)::BIGINT AS total_commits,
+    ROUND(100.0 * SUM(revert_commits_in_month) / NULLIF(SUM(total_commits), 0), 3) AS revert_pct,
+    ROUND(100.0 * SUM(conventional_commits_in_month) / NULLIF(SUM(total_commits), 0), 2) AS conventional_pct,
+    ROUND(100.0 * SUM(feat_commits_in_month) / NULLIF(SUM(total_commits), 0), 2) AS feat_pct,
+    ROUND(100.0 * SUM(fix_commits_in_month) / NULLIF(SUM(total_commits), 0), 2) AS fix_pct,
+    ROUND(100.0 * SUM(pr_linked_commits_in_month) / NULLIF(SUM(total_commits), 0), 2) AS pr_linked_pct,
+    ROUND(100.0 * SUM(signed_commits_in_month) / NULLIF(SUM(total_commits), 0), 2) AS signed_pct,
+    ROUND(100.0 * SUM(burst_commits_in_month) / NULLIF(SUM(total_commits), 0), 2) AS burst_pct,
+    ROUND(100.0 * SUM(weekend_commits_in_month) / NULLIF(SUM(total_commits), 0), 2) AS weekend_pct,
+    ROUND(100.0 * SUM(late_night_commits_in_month) / NULLIF(SUM(total_commits), 0), 2) AS late_night_pct,
+    ROUND(SUM(avg_commit_msg_chars * total_commits) / NULLIF(SUM(total_commits), 0), 1) AS weighted_msg_chars
+FROM bucketed
+GROUP BY ai_tier
+ORDER BY ai_tier;
+
+-- A5. 12-month source code survival across repo-level AI-adoption tiers (2023+ cohorts)
+WITH repo_ai AS (
+    SELECT
+        repo_id,
+        100.0 * SUM(ai_commits_in_month) / NULLIF(SUM(total_commits), 0) AS repo_ai_pct
+    FROM 'warehouse/ai_commits.parquet'
+    WHERE snapshot_date >= '2023-01'
+    GROUP BY repo_id
+),
+cohort_base AS (
+    SELECT
+        repo_id,
+        author_year,
+        snapshot_date,
+        (CAST(substr(snapshot_date, 1, 4) AS INTEGER) * 12 + CAST(substr(snapshot_date, 6, 2) AS INTEGER)) AS ym_idx,
+        SUM(line_count)::DOUBLE AS lines
+    FROM 'warehouse/snapshots.parquet'
+    WHERE file_category = 'source' AND author_year >= 2023
+    GROUP BY repo_id, author_year, snapshot_date
+),
+cohort_bounds AS (
+    SELECT
+        repo_id,
+        author_year,
+        MIN(ym_idx) AS start_idx
+    FROM cohort_base
+    GROUP BY repo_id, author_year
+),
+survival_12m AS (
+    SELECT
+        s.repo_id,
+        s.author_year,
+        LEAST(1.0, GREATEST(0.0, e.lines / NULLIF(s.lines, 0))) AS surv_12m
+    FROM cohort_bounds b
+    JOIN cohort_base s ON b.repo_id = s.repo_id AND b.author_year = s.author_year AND s.ym_idx = b.start_idx
+    JOIN cohort_base e ON b.repo_id = e.repo_id AND b.author_year = e.author_year AND e.ym_idx = b.start_idx + 12
+    WHERE s.lines > 0
+),
+tiered AS (
+    SELECT
+        sv.repo_id,
+        sv.surv_12m,
+        CASE
+            WHEN COALESCE(ra.repo_ai_pct, 0) = 0 THEN '01_zero_ai (0%)'
+            WHEN ra.repo_ai_pct < 5.0 THEN '02_low_ai (>0-5%)'
+            WHEN ra.repo_ai_pct < 25.0 THEN '03_med_ai (5-25%)'
+            ELSE '04_high_ai (>=25%)'
+        END AS ai_tier
+    FROM survival_12m sv
+    LEFT JOIN repo_ai ra ON sv.repo_id = ra.repo_id
+)
+SELECT
+    ai_tier,
+    COUNT(*) AS cohort_series,
+    COUNT(DISTINCT repo_id) AS repos,
+    ROUND(100.0 * MEDIAN(surv_12m), 2) AS median_12m_survival_pct,
+    ROUND(100.0 * AVG(surv_12m), 2) AS mean_12m_survival_pct
+FROM tiered
+GROUP BY ai_tier
+ORDER BY ai_tier;
+
+-- A6. Top 15 AI-intensive repositories (minimum 50 commits in 2023-2026)
+SELECT
+    a.repo_id,
+    m.primary_language,
+    m.era_cohort,
+    SUM(a.total_commits)::BIGINT AS total_commits,
+    SUM(a.ai_commits_in_month)::BIGINT AS ai_commits,
+    SUM(a.ai_coauthored_commits)::BIGINT AS ai_coauthored,
+    SUM(a.ai_bot_commits)::BIGINT AS ai_bot,
+    ROUND(100.0 * SUM(a.ai_commits_in_month) / NULLIF(SUM(a.total_commits), 0), 2) AS ai_pct,
+    ROUND(100.0 * SUM(a.revert_commits_in_month) / NULLIF(SUM(a.total_commits), 0), 2) AS revert_pct
+FROM 'warehouse/ai_commits.parquet' a
+LEFT JOIN 'warehouse/repos_metadata.parquet' m ON a.repo_id = m.repo_id
+WHERE a.snapshot_date >= '2023-01'
+GROUP BY a.repo_id, m.primary_language, m.era_cohort
+HAVING SUM(a.total_commits) >= 50
+ORDER BY ai_pct DESC, ai_commits DESC
+LIMIT 15;

@@ -1,0 +1,81 @@
+name: publish-huggingface
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v2026.Q4; leave blank for current UTC quarter)"
+        required: false
+        default: ""
+      zenodo_doi:
+        description: "Minted Zenodo DOI to embed in the Dataset Card (optional)"
+        required: false
+        default: ""
+      hf_repo_id:
+        description: "Hugging Face dataset repository ID"
+        required: true
+        default: "AsifSayyed/theseus-warehouse"
+      public_hf:
+        description: "Create/keep Hugging Face dataset public"
+        required: false
+        type: boolean
+        default: true
+      scrape_run_id:
+        description: "Optional scrape.yml run ID to fetch warehouse-parquet (defaults to Hugging Face mirror)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  huggingface:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository (SHA-256)
+        run: |
+          BRANCH="${{ github.ref_name }}"
+          git clone --depth=1 --branch "$BRANCH" "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" .
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: "latest"
+
+      - name: Set up Python and dependencies
+        run: uv sync --frozen
+
+      - name: Fetch warehouse Parquet tables
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          mkdir -p warehouse
+          if [ -n "${{ inputs.scrape_run_id }}" ]; then
+            gh run download "${{ inputs.scrape_run_id }}" --repo "${{ github.repository }}" -n warehouse-parquet -D warehouse
+          else
+            uv run python -c "
+          import os
+          from huggingface_hub import hf_hub_download
+          repo_id = '${{ inputs.hf_repo_id }}'
+          token = os.getenv('HF_TOKEN') or None
+          for fname in ['repos_metadata.parquet', 'snapshots.parquet', 'snapshot_activity.parquet', 'dependencies.parquet', 'fossils_metadata.parquet']:
+              hf_hub_download(repo_id=repo_id, filename=fname, repo_type='dataset', local_dir='warehouse', token=token)
+          "
+          fi
+
+      - name: Publish to Hugging Face
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          ARGS=(--warehouse-dir warehouse --hf-only --hf-repo-id "${{ inputs.hf_repo_id }}" --include-observatory)
+          if [ "${{ inputs.public_hf }}" = "true" ]; then
+            ARGS+=(--public-hf)
+          fi
+          if [ -n "${{ inputs.tag }}" ]; then
+            ARGS+=(--tag "${{ inputs.tag }}")
+          fi
+          if [ -n "${{ inputs.zenodo_doi }}" ]; then
+            ARGS+=(--zenodo-doi "${{ inputs.zenodo_doi }}")
+          fi
+          uv run python scripts/publish_dataset.py "${ARGS[@]}"

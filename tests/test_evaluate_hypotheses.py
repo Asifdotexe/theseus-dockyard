@@ -32,6 +32,11 @@ def test_holm_bonferroni_and_cliffs_delta_invariants() -> None:
     delta_rev = evaluate_hypotheses.cliffs_delta([0.1, 0.2], [0.8, 0.9])
     assert delta_rev == -1.0
 
+    r_val, med_diff, p_val = evaluate_hypotheses.wilcoxon_signed_rank([0.0] * 10 + [0.1, 0.2, 0.3, 0.4, 0.5, -0.05])
+    assert med_diff == 0.0
+    assert r_val is not None and 0.0 < r_val <= 1.0
+    assert p_val is not None and p_val < 0.05
+
 
 def test_evaluate_hypotheses_detects_planted_signals_and_guards_small_samples(tmp_path: Path) -> None:
     warehouse_dir = tmp_path / "warehouse"
@@ -91,6 +96,9 @@ def test_evaluate_hypotheses_detects_planted_signals_and_guards_small_samples(tm
     assert by_id["H1"]["verdict"] == "Supported"
     assert cast(float, by_id["H1"]["effect_size"]) > 0.5
     assert by_id["H2"]["verdict"] == "Supported"
+    assert by_id["H2"]["effect_label"] == "Rank-biserial r"
+    assert -1.0 <= cast(float, by_id["H2"]["effect_size"]) <= 1.0
     assert cast(float, by_id["H2"]["effect_size"]) > 0.0
+    assert by_id["H2"]["median_delta"] is not None
     assert by_id["H4"]["verdict"] == "Supported"
     assert by_id["H5"]["verdict"] == "Supported"

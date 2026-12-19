@@ -106,34 +106,33 @@ def test_generate_report_academic_paper_and_valid_pngs(tmp_path: Path) -> None:
 
     assert text.startswith("---\nlayout: post\n")
     assert 'title: "The Theseus Index: Empirical Code Longevity & Churn (2026 Q4)"' in text
-    assert "<svg xmlns=" in text
-    assert "QUARTERLY REPORT · 2026 Q4" in text
+    assert "<!-- TODO: Add the quarterly report banner image here" in text
+    assert "<svg xmlns=" not in text
     assert "author: Asif Sayyed\n" in text
     assert "  - yearly\n  - theseus\n" in text
     assert "<style>\n.post-header h1 {" in text
     for heading in (
         "## Abstract",
         "## 1. Introduction",
-        "## 2. Related Work and Background",
-        "## 3. Methodology and System Design",
-        "### 3.5 Metric and Layer Definitions",
-        "## 4. Empirical Results",
-        "## 5. Quarterly Shift Checks and Reproduction",
-        "### 5.2 Reproduction Steps",
-        "## 6. Discussion and Threats to Validity",
-        "### 6.1 Implications for Practitioners and Researchers",
-        "## 7. Conclusion and Reproducibility",
+        "## 2. Methodology: Fair Longitudinal Tracking",
+        "### 2.3 Metric and Layer Definitions",
+        "## 3. Empirical Results",
+        "## 4. Quarterly Shift Checks",
+        "## 5. Discussion and Threats to Validity",
+        "## 6. Conclusion and Open Data",
+        "### 6.1 Open Data & Methodology",
         "## References",
     ):
         assert heading in text
     assert "vs. Prior" in text
-    assert "scripts/generate_quarterly_report.py" in text
+    assert "Asifdotexe/theseus-dockyard" in text
     assert "1,000 lines of Python in 2021" in text
     assert "right-censoring" in text
     assert "$$S_c(t)" in text
     assert "Figure 1" in text
     assert "Figure 6" in text
     assert "Table 1" in text
+    assert "Explore the 2026 Q4 dataset on [Zenodo]" in text
 
     sidenote_ids = re.findall(r'\{%\s*sidenote\s+"([a-z0-9-]+)"\s*%\}', text)
     assert len(sidenote_ids) >= 4
@@ -203,5 +202,5 @@ def test_generate_report_quarterly_qoq_mode_and_3m_window(tmp_path: Path) -> Non
     assert "+1.50 mo" in qoq_text
     assert "-0.50 mo" in qoq_text
     assert "latest 3-month quarter window" in qoq_text
-    assert "## 5. Quarterly Shift Checks and Reproduction" in qoq_text
+    assert "## 4. Quarterly Shift Checks" in qoq_text
     assert "org/old-spike" not in qoq_text

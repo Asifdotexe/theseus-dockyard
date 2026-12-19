@@ -8,7 +8,11 @@ import http.client
 import json
 import os
 import shutil
+import subprocess
 import sys
+import time
+import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -35,7 +39,7 @@ REQUIRED_TABLES: tuple[str, ...] = (
     "dependencies.parquet",
     "fossils_metadata.parquet",
 )
-OPTIONAL_TABLES: tuple[str, ...] = ("fossils_permissive.parquet",)
+OPTIONAL_TABLES: tuple[str, ...] = ("fossils_permissive.parquet", "ai_commits.parquet")
 ZENODO_PROD_API = "https://zenodo.org/api"
 ZENODO_SANDBOX_API = "https://sandbox.zenodo.org/api"
 
@@ -235,16 +239,123 @@ def build_dataset_card(tag: str, summaries: list[TableSummary], zenodo_doi: str 
     return "\n".join(lines)
 
 
+def _curl_put_file(url: str, file_path: Path, token: str) -> None:
+    """Upload a file via system curl (Schannel/TLS) to avoid Python SSL buffer aborts on Windows."""
+    curl_bin = shutil.which("curl.exe") or shutil.which("curl")
+    if curl_bin is None:
+        raise RuntimeError("curl binary not found")
+    cfg = f'header = "Authorization: Bearer {token}"\nheader = "Content-Type: application/octet-stream"\n'
+    res = subprocess.run(
+        [
+            curl_bin,
+            "-sS",
+            "-f",
+            "--retry",
+            "4",
+            "--retry-delay",
+            "5",
+            "-K",
+            "-",
+            "-X",
+            "PUT",
+            "--upload-file",
+            str(file_path),
+            url,
+        ],
+        input=cfg,
+        text=True,
+        capture_output=True,
+        timeout=600,
+    )
+    if res.returncode != 0:
+        raise RuntimeError(f"curl upload failed for {file_path.name}: {res.stderr.strip() or res.stdout.strip()}")
+
+
+def _stream_https_request(
+    method: str,
+    url: str,
+    body: bytes | None,
+    headers: dict[str, str],
+) -> JsonDict:
+    parsed = urllib.parse.urlsplit(url)
+    target = parsed.path + (f"?{parsed.query}" if parsed.query else "")
+    conn = http.client.HTTPSConnection(parsed.netloc, timeout=60)
+    try:
+        req_headers = {"User-Agent": "theseus-dockyard/0.1.0", **headers}
+        if body is not None:
+            req_headers["Content-Length"] = str(len(body))
+        conn.putrequest(method, target)
+        for key, val in req_headers.items():
+            conn.putheader(key, val)
+        conn.endheaders()
+        if body:
+            chunk_size = 65_536
+            for offset in range(0, len(body), chunk_size):
+                conn.send(body[offset : offset + chunk_size])
+        resp = conn.getresponse()
+        raw = resp.read().decode("utf-8")
+        if resp.status >= 400:
+            raise urllib.error.HTTPError(url, resp.status, resp.reason, resp.headers, None)
+        if not raw.strip():
+            return {}
+        parsed_json: object = json.loads(raw)
+        if isinstance(parsed_json, list):
+            return {"items": parsed_json}
+        return _as_dict(parsed_json)
+    finally:
+        conn.close()
+
+
 def _default_http_request(
     method: str,
     url: str,
     body: bytes | None,
     headers: dict[str, str],
 ) -> JsonDict:
-    req = urllib.request.Request(url, data=body, headers=headers, method=method)
-    with cast(http.client.HTTPResponse, urllib.request.urlopen(req, timeout=120)) as resp:  # noqa: S310
-        raw = resp.read().decode("utf-8")
-        return _as_dict(cast(object, json.loads(raw))) if raw.strip() else {}
+    max_attempts = 6
+    for attempt in range(max_attempts):
+        try:
+            return _stream_https_request(method, url, body, headers)
+        except urllib.error.HTTPError as err:
+            if err.code in {429, 502, 503, 504} and attempt < max_attempts - 1:
+                retry_after = err.headers.get("Retry-After") if err.headers else None
+                delay = float(retry_after) if retry_after and retry_after.isdigit() else min(60.0, 5.0 * (2**attempt))
+                time.sleep(delay)
+                continue
+            raise
+        except (urllib.error.URLError, OSError, http.client.HTTPException):
+            if attempt < max_attempts - 1:
+                time.sleep(min(60.0, 5.0 * (2**attempt)))
+                continue
+            raise
+    return {}
+
+
+def find_latest_zenodo_record_id(
+    token: str,
+    sandbox: bool = True,
+    title_prefix: str = "The Theseus Index Dataset",
+    http_fn: HttpRequestFn = _default_http_request,
+) -> str | None:
+    """Return the most recent published Zenodo deposition ID matching ``title_prefix``, if any."""
+    base_api = ZENODO_SANDBOX_API if sandbox else ZENODO_PROD_API
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    resp = http_fn(
+        "GET",
+        f"{base_api}/deposit/depositions?status=published&sort=mostrecent&size=25",
+        None,
+        headers,
+    )
+    items = resp.get("items")
+    if not isinstance(items, list):
+        return None
+    for item in items:
+        rec = _as_dict(item)
+        title = _as_str(rec.get("title")) or _as_str(_as_dict(rec.get("metadata")).get("title"))
+        rec_id = _as_int(rec.get("id"))
+        if rec_id > 0 and title.startswith(title_prefix):
+            return str(rec_id)
+    return None
 
 
 def publish_to_zenodo(
@@ -253,17 +364,36 @@ def publish_to_zenodo(
     token: str,
     sandbox: bool = True,
     http_fn: HttpRequestFn = _default_http_request,
+    record_id: str | None = None,
 ) -> str:
-    """Create a Zenodo deposition, upload release files, publish, and return the minted DOI."""
+    """Create or version a Zenodo deposition, upload release files, publish, and return the minted DOI."""
     base_api = ZENODO_SANDBOX_API if sandbox else ZENODO_PROD_API
     auth_headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
 
-    deposition = http_fn("POST", f"{base_api}/deposit/depositions", b"{}", auth_headers)
+    if record_id:
+        nv = http_fn("POST", f"{base_api}/deposit/depositions/{record_id}/actions/newversion", b"{}", auth_headers)
+        latest_draft_url = _as_str(_as_dict(nv.get("links")).get("latest_draft"))
+        if not latest_draft_url:
+            raise RuntimeError(f"Unexpected Zenodo newversion response: {nv}")
+        deposition = http_fn("GET", latest_draft_url, None, auth_headers)
+    else:
+        deposition = http_fn("POST", f"{base_api}/deposit/depositions", b"{}", auth_headers)
+
     dep_id = _as_int(deposition.get("id"))
     links = _as_dict(deposition.get("links"))
     bucket_url = _as_str(links.get("bucket"))
     if dep_id <= 0 or not bucket_url:
         raise RuntimeError(f"Unexpected Zenodo deposition response: {deposition}")
+
+    if record_id:
+        existing_files = deposition.get("files")
+        if isinstance(existing_files, list):
+            for old_file in existing_files:
+                file_id = _as_str(_as_dict(old_file).get("id"))
+                if file_id:
+                    _ = http_fn(
+                        "DELETE", f"{base_api}/deposit/depositions/{dep_id}/files/{file_id}", None, auth_headers
+                    )
 
     metadata_payload = {
         "metadata": {
@@ -285,9 +415,16 @@ def publish_to_zenodo(
         auth_headers,
     )
 
-    for file_path in files:
-        upload_headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/octet-stream"}
-        _ = http_fn("PUT", f"{bucket_url}/{file_path.name}", file_path.read_bytes(), upload_headers)
+    for idx, file_path in enumerate(files):
+        if idx > 0 and http_fn is _default_http_request:
+            time.sleep(1.0)
+        size_mb = file_path.stat().st_size / (1024 * 1024)
+        print(f"[INFO] Uploading {file_path.name} ({size_mb:.2f} MB) to Zenodo...", flush=True)
+        if http_fn is _default_http_request and (shutil.which("curl.exe") or shutil.which("curl")):
+            _curl_put_file(f"{bucket_url}/{file_path.name}", file_path, token)
+        else:
+            upload_headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/octet-stream"}
+            _ = http_fn("PUT", f"{bucket_url}/{file_path.name}", file_path.read_bytes(), upload_headers)
 
     published = http_fn("POST", f"{base_api}/deposit/depositions/{dep_id}/actions/publish", b"", auth_headers)
     doi = _as_str(published.get("doi"))
@@ -320,7 +457,7 @@ def publish_dataset(
     warehouse_dir: Path | None = None,
     release_dir: Path | None = None,
     tag: str | None = None,
-    hf_repo_id: str = "Asifdotexe/theseus-warehouse",
+    hf_repo_id: str = "AsifSayyed/theseus-warehouse",
     dry_run: bool = False,
     sandbox: bool = True,
     private_hf: bool = True,
@@ -328,8 +465,17 @@ def publish_dataset(
     hf_token: str = "",
     http_fn: HttpRequestFn = _default_http_request,
     hf_upload_fn: Callable[[Path, str, str, str, bool], str] = publish_to_huggingface,
+    *,
+    publish_zenodo: bool = True,
+    publish_hf: bool = True,
+    zenodo_record_id: str | None = None,
+    auto_zenodo_record: bool = False,
+    zenodo_doi_override: str | None = None,
+    include_observatory: bool = False,
 ) -> JsonDict:
     """Validate, package, and optionally publish a versioned Parquet release."""
+    if not publish_zenodo and not publish_hf:
+        raise ValueError("At least one target (Zenodo or Hugging Face) must be enabled")
     resolved_warehouse = warehouse_dir or Path("warehouse")
     resolved_tag = tag or _default_tag()
     resolved_release = release_dir or (resolved_warehouse / "release" / resolved_tag)
@@ -349,23 +495,44 @@ def publish_dataset(
     _ = datapackage_path.write_text(json.dumps(datapackage, indent=2), encoding="utf-8")
     staged_files.append(datapackage_path)
 
-    readme_path = resolved_release / "README.md"
-    _ = readme_path.write_text(build_dataset_card(resolved_tag, summaries, zenodo_doi=None), encoding="utf-8")
-
-    zenodo_doi: str | None = None
+    zenodo_doi: str | None = zenodo_doi_override.strip() if zenodo_doi_override else None
     hf_url: str | None = None
+    readme_path = resolved_release / "README.md"
+    _ = readme_path.write_text(build_dataset_card(resolved_tag, summaries, zenodo_doi=zenodo_doi), encoding="utf-8")
+
     if not dry_run:
-        if not zenodo_token or not hf_token:
-            raise ValueError("ZENODO_TOKEN and HF_TOKEN must be set unless --dry-run is used")
-        zenodo_doi = publish_to_zenodo(
-            [*staged_files, readme_path],
-            tag=resolved_tag,
-            token=zenodo_token,
-            sandbox=sandbox,
-            http_fn=http_fn,
-        )
-        _ = readme_path.write_text(build_dataset_card(resolved_tag, summaries, zenodo_doi=zenodo_doi), encoding="utf-8")
-        hf_url = hf_upload_fn(resolved_release, hf_repo_id, resolved_tag, hf_token, private_hf)
+        if publish_zenodo:
+            if not zenodo_token:
+                raise ValueError("ZENODO_TOKEN must be set when publishing to Zenodo")
+            effective_record_id = zenodo_record_id.strip() if zenodo_record_id else None
+            if not effective_record_id and auto_zenodo_record:
+                effective_record_id = find_latest_zenodo_record_id(
+                    token=zenodo_token,
+                    sandbox=sandbox,
+                    http_fn=http_fn,
+                )
+            zenodo_doi = publish_to_zenodo(
+                [*staged_files, readme_path],
+                tag=resolved_tag,
+                token=zenodo_token,
+                sandbox=sandbox,
+                http_fn=http_fn,
+                record_id=effective_record_id,
+            )
+            _ = readme_path.write_text(
+                build_dataset_card(resolved_tag, summaries, zenodo_doi=zenodo_doi),
+                encoding="utf-8",
+            )
+        if publish_hf:
+            if not hf_token:
+                raise ValueError("HF_TOKEN must be set when publishing to Hugging Face")
+            obs_src = resolved_warehouse / "observatory_export"
+            if include_observatory and obs_src.exists():
+                obs_dst = resolved_release / "observatory_export"
+                if obs_dst.exists():
+                    shutil.rmtree(obs_dst)
+                _ = shutil.copytree(obs_src, obs_dst)
+            hf_url = hf_upload_fn(resolved_release, hf_repo_id, resolved_tag, hf_token, private_hf)
 
     return {
         "tag": resolved_tag,
@@ -384,9 +551,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     _ = parser.add_argument("--warehouse-dir", type=Path, default=Path("warehouse"))
     _ = parser.add_argument("--release-dir", type=Path, default=None)
     _ = parser.add_argument("--tag", type=str, default=None)
-    _ = parser.add_argument("--hf-repo-id", type=str, default="Asifdotexe/theseus-warehouse")
+    _ = parser.add_argument("--hf-repo-id", type=str, default="AsifSayyed/theseus-warehouse")
     _ = parser.add_argument("--dry-run", action="store_true")
     _ = parser.add_argument("--public-hf", action="store_true")
+    _ = parser.add_argument("--zenodo-only", action="store_true")
+    _ = parser.add_argument("--hf-only", action="store_true")
+    _ = parser.add_argument("--zenodo-record-id", type=str, default=None)
+    _ = parser.add_argument("--auto-zenodo-record", action="store_true")
+    _ = parser.add_argument("--zenodo-doi", type=str, default=None)
+    _ = parser.add_argument("--zenodo-sandbox", type=str, default=None)
+    _ = parser.add_argument("--include-observatory", action="store_true")
     return parser.parse_args(argv)
 
 
@@ -394,7 +568,12 @@ def main() -> int:
     """Run dataset validation and release CLI."""
     _ = load_dotenv()
     args = parse_args()
-    sandbox = os.getenv("ZENODO_SANDBOX", "1").strip() not in {"0", "false", "False"}
+    if bool(cast(object, args.zenodo_only)) and bool(cast(object, args.hf_only)):
+        print("[FAIL] --zenodo-only and --hf-only are mutually exclusive.", file=sys.stderr)
+        return 1
+    sandbox_raw = cast(str | None, args.zenodo_sandbox)
+    sandbox_val = sandbox_raw if sandbox_raw is not None else os.getenv("ZENODO_SANDBOX", "1")
+    sandbox = sandbox_val.strip() not in {"0", "false", "False"}
     zenodo_token = os.getenv("ZENODO_TOKEN", "").strip()
     hf_token = os.getenv("HF_TOKEN", "").strip()
 
@@ -409,8 +588,21 @@ def main() -> int:
             private_hf=not bool(cast(object, args.public_hf)),
             zenodo_token=zenodo_token,
             hf_token=hf_token,
+            publish_zenodo=not bool(cast(object, args.hf_only)),
+            publish_hf=not bool(cast(object, args.zenodo_only)),
+            zenodo_record_id=cast(str | None, args.zenodo_record_id),
+            auto_zenodo_record=bool(cast(object, args.auto_zenodo_record)),
+            zenodo_doi_override=cast(str | None, args.zenodo_doi),
+            include_observatory=bool(cast(object, args.include_observatory)),
         )
-    except (FileNotFoundError, ValueError, RuntimeError, duckdb.Error) as error:
+    except (
+        FileNotFoundError,
+        ValueError,
+        RuntimeError,
+        duckdb.Error,
+        urllib.error.URLError,
+        OSError,
+    ) as error:
         print(f"[FAIL] Dataset publish failed: {error}", file=sys.stderr)
         return 1
 

@@ -85,6 +85,7 @@ def prepare_filtered_warehouse(
         "snapshot_activity.parquet",
         "dependencies.parquet",
         "fossils_metadata.parquet",
+        "ai_commits.parquet",
     )
     with duckdb.connect() as conn:
         _ = conn.execute("CREATE TEMP TABLE base_sample_ids (repo_id VARCHAR)")

@@ -26,7 +26,9 @@ from PIL import Image
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from scripts import analyze_entropy, freeze_base_sample, report_banner
+from scripts import analyze_entropy, freeze_base_sample, report_templates
+
+_QUARTERLY_TEMPLATE_PATH = Path(__file__).resolve().parent.parent / "templates" / "quarterly_report.md"
 
 JsonDict = dict[str, object]
 
@@ -492,7 +494,7 @@ def _load_seal_image() -> Image.Image | None:
         return img.convert("RGBA").resize((180, 180), Image.Resampling.LANCZOS)
 
 
-def add_watermark(ax: Axes, quarter_label: str) -> None:
+def add_watermark(ax: Axes, quarter_label: str, *, include_text: bool = True) -> None:
     seal = _load_seal_image()
     fig = ax.figure
     if seal is not None and not getattr(fig, "_theseus_seal_added", False):
@@ -506,18 +508,19 @@ def add_watermark(ax: Axes, quarter_label: str) -> None:
         )
         _ = fig.add_artist(ab)
         fig._theseus_seal_added = True  # type: ignore[attr-defined]
-    _ = ax.text(
-        0.99,
-        0.025,
-        f"The Theseus Index ({quarter_label}) · @Asifdotexe",
-        transform=ax.transAxes,
-        ha="right",
-        va="bottom",
-        fontsize=8.0,
-        color="#9CA3AF",
-        alpha=0.85,
-        zorder=1,
-    )
+    if include_text:
+        _ = ax.text(
+            0.99,
+            0.025,
+            f"The Theseus Index ({quarter_label}) · @Asifdotexe",
+            transform=ax.transAxes,
+            ha="right",
+            va="bottom",
+            fontsize=8.0,
+            color="#9CA3AF",
+            alpha=0.85,
+            zorder=1,
+        )
 
 
 def place_direct_labels(
@@ -916,7 +919,6 @@ _SIDENOTE_CLOSE_RE = re.compile(r"\{%\s*endsidenote\s*%\}")
 def _validate_report(
     markdown_text: str,
     png_paths: list[Path],
-    expected_eyebrow: str,
 ) -> None:
     forbidden = ("{{", "${", "NaN")
     for token in forbidden:
@@ -936,15 +938,13 @@ def _validate_report(
     required_headings = (
         "## Abstract",
         "## 1. Introduction",
-        "## 2. Related Work and Background",
-        "## 3. Methodology and System Design",
-        "### 3.5 Metric and Layer Definitions",
-        "## 4. Empirical Results",
-        "## 5. Quarterly Shift Checks and Reproduction",
-        "### 5.2 Reproduction Steps",
-        "## 6. Discussion and Threats to Validity",
-        "### 6.1 Implications for Practitioners and Researchers",
-        "## 7. Conclusion and Reproducibility",
+        "## 2. Methodology: Fair Longitudinal Tracking",
+        "### 2.3 Metric and Layer Definitions",
+        "## 3. Empirical Results",
+        "## 4. Quarterly Shift Checks",
+        "## 5. Discussion and Threats to Validity",
+        "## 6. Conclusion and Open Data",
+        "### 6.1 Open Data & Methodology",
         "## References",
     )
     for heading in required_headings:
@@ -965,7 +965,6 @@ def _validate_report(
     if len(set(open_ids)) != len(open_ids):
         raise ValueError("Report integrity check failed: duplicate sidenote ID detected")
 
-    report_banner.validate_banner_svg(markdown_text, "The Theseus Index", expected_eyebrow)
     for png_path in png_paths:
         data = png_path.read_bytes()
         if not data.startswith(b"\x89PNG\r\n\x1a\n"):
@@ -1132,214 +1131,35 @@ def generate_quarterly_report(
             + f"N = {expected_n}, SHA-256 prefix `{sha_short}`).{{% endsidenote %}}"
         )
 
-    eyebrow_text = f"QUARTERLY REPORT · {quarter_label}"
-    stats_badge = f"{_as_int(ctx['total_repos']):,} REPOS · {source_millions:.1f}M LINES"
-    banner_svg = report_banner.render_theseus_banner_svg(
-        eyebrow=eyebrow_text,
-        title="The Theseus Index",
-        subtitle="Empirical Data on Code Longevity, Half-Life & Churn",
-        release_date=today_iso,
-        stats_badge=stats_badge,
-    )
     excerpt_text = (
         f"An empirical longitudinal survival analysis of {_as_int(ctx['total_repos'])} stratified "
         + f"open-source repositories spanning {source_millions:.2f}M source lines across pre-LLM and AI-era cohorts."
     )
-    lines: list[str] = [
-        "---",
-        "layout: post",
-        f'title: "The Theseus Index: Empirical Code Longevity & Churn ({quarter_label})"',
-        "author: Asif Sayyed",
-        f"date: {today_iso}",
-        f'excerpt: "{excerpt_text}"',
-        "tags:",
-        "  - yearly",
-        "  - theseus",
-        "---",
-        "<style>",
-        ".post-header h1 {",
-        "    font-size: 35px;",
-        "}",
-        ".post pre,",
-        ".post code {",
-        "    background-color: #EEEEFF;",
-        "    font-size: 13px; /* make code smaller for this post... */",
-        "}",
-        "</style>",
-        "",
-        banner_svg,
-        "",
-        "## Abstract",
-        "Software maintenance takes a large share of engineering time, yet few studies measure how long "
-        + "individual lines of code survive across open-source ecosystems. Most repository-mining work "
-        + "counts aggregate commits rather than tracking when specific lines are rewritten or deleted. "
-        + f"This study tracks {_as_int(ctx['total_repos'])} stratified open-source repositories "
-        + f"({_as_int(ctx['completed_repos'])} completed, {_as_int(ctx['partial_repos'])} partial) "
-        + f"covering {source_millions:.2f}M application source lines ({all_millions:.2f}M total lines) "
-        + f"across monthly snapshots from `{ctx['min_date']}` to `{ctx['max_date']}`. "
-        + "Using line-level `git blame` cohort attribution, the overall pooled source half-life is "
-        + f"{overall_hl} months (median cohort half-life: {overall_med} months). Comparing pre-LLM "
-        + "cohorts (2019-2022) against AI-era cohorts (2023-2026) gives median cohort half-lives "
-        + f"of {pre_med} months versus {ai_med} months "
-        + f"(two-sided Mann-Whitney U test, p = `{p_val}`).{qoq_summary_line}",
-        "",
-        "## 1. Introduction",
-        "Active software changes constantly through bug fixes, refactors, dependency updates, and new "
-        + "features. Like the Ship of Theseus paradox, long-lived repositories keep their identity and "
-        + "purpose even as their original lines are replaced over time "
-        + '{% sidenote "ship-of-theseus" %}Project Theseus models each monthly repository snapshot '
-        + "as a set of line-age cohorts, measuring how quickly original lines are replaced over time."
-        + "{% endsidenote %}. "
-        + "Knowing how long authored code lasts before it is edited or deleted helps estimate maintenance "
-        + "cost, technical debt, and how AI coding tools affect codebase turnover.",
-        "",
-        "Earlier empirical studies often measure software evolution with file-level churn or commit "
-        + "counts. Those metrics mix small edits with full-file rewrites and skip non-source files like "
-        + "tests and build configs. Cross-sectional snapshots also cannot separate rapid growth from rapid "
-        + "replacement unless cohorts are normalized to their peak authored size.",
-        "",
-        f"Project Theseus (`theseus-dockyard`) analyzes {_as_int(ctx['total_repos'])} active, non-fork, "
-        + "non-archived GitHub repositories stratified across five language ecosystems (Python, "
-        + "TypeScript/JavaScript, Rust, Go, and C/C++/Java) and three repository creation eras "
-        + f"(`pre_2018`, `2019_2022`, `2023_2026`) {base_sample_note}. "
-        + "For example, if a repository introduces 1,000 lines of Python in 2021 and 500 of those exact "
-        + "lines remain untouched in 2024 while 500 have been edited or deleted, that `(repository, 2021)` "
-        + "cohort has a 50% survival rate and a 36-month half-life. "
-        + "The paper makes four contributions:",
-        "",
-        f"1. Monthly `git blame` survival attribution across {source_millions:.2f}M source lines and "
-        + f"{all_millions:.2f}M total lines, split by file category and language.",
-        "2. A non-parametric comparison of cohort half-lives and short-term retention between 2019-2022 "
-        + "and 2023-2026 code cohorts.",
-        "3. Separate survival tracking for application source code, test suites, documentation, and "
-        + "CI/build configuration.",
-        "4. Detection and ablation of automated formatter and mass-rename commits to separate tooling "
-        + "sweeps from manual engineering turnover.",
-        "",
-        "## 2. Related Work and Background",
-        "Empirical software evolution builds on Lehman's laws of continuing change, which state that "
-        + "active systems must keep adapting or lose utility [1]. Later repository-mining studies showed "
-        + "that version-control logs record structural decay and coupling [2, 3]. Rather than counting "
-        + "commit frequency or defect density [4], line-level survival analysis tracks how long individual "
-        + "authored lines remain intact across fixed monthly intervals.",
-        "",
-        "Recent studies of LLM coding assistants report higher commit volume and higher short-term code "
-        + "churn [5, 6]. However, many earlier evaluations rely on narrow proprietary samples or short "
-        + "windows. This study applies the same cohort normalization across a multi-ecosystem open-source "
-        + "panel covering both pre-LLM and AI-era periods [7, 8].",
-        "",
-        "## 3. Methodology and System Design",
-        "### 3.1 Stratified Corpus Construction",
-        "The corpus pipeline queries the GitHub GraphQL API across five primary language groups and three "
-        + "creation eras (`pre_2018`, `2019_2022`, `2023_2026`). Forks, mirrors, and archived repositories "
-        + "are excluded so duplicate histories and inactive baselines do not skew the panel.",
-        "",
-        "### 3.2 Line-Level Cohort Attribution",
-        "For each repository, `theseus-engine` steps chronologically through monthly commits, runs "
-        + "incremental `git blame` on tracked non-binary files, and assigns each surviving line to the "
-        + "calendar year of its authoring commit (`author_year`). Paths are grouped into `source`, `test`, "
-        + "`docs`, and `config_ci`. Vendored dependencies and generated lockfiles are excluded.",
-        "",
-        "### 3.3 Survival Estimation and Statistical Testing",
-        "Each `(repository, author_year)` cohort is tracked forward by cohort age $t$ (in months) "
-        + "relative to its peak line count $L_c^{\\max} = \\max_{\\tau} L_c(\\tau)$:",
-        "",
-        "$$S_c(t) = \\frac{L_c(t)}{L_c^{\\max}}, \\quad t \\ge 0$$",
-        "",
-        "Two summary metrics are reported from these curves: Pooled Half-Life "
-        + '{% sidenote "pooled-halflife" %}Pooled half-life is the month at which the unweighted mean '
-        + "survival curve across all cohorts in a group drops below 0.50; groups that stay above 0.50 are "
-        + "reported as `N/A`.{% endsidenote %} "
-        + "and Median Cohort Half-Life "
-        + '{% sidenote "cohort-halflife" %}Median cohort half-life is computed over the subset of '
-        + "cohorts that have already crossed $S_c(t) \\le 0.50$, which captures fast-churning codebases "
-        + "even when the pooled mean stays above 50%.{% endsidenote %}. "
-        + "Differences between 2019-2022 and 2023-2026 cohorts are tested with a two-sided "
-        + "Mann-Whitney U test "
-        + '{% sidenote "mann-whitney" %}A non-parametric rank-sum test that checks whether two '
-        + "independent cohort half-life distributions differ without assuming normality."
-        + "{% endsidenote %}.",
-        "",
-        "### 3.4 Bulk-Event Filtering",
-        "Automated formatting sweeps and directory-wide restructurings can trigger artificial line "
-        + "replacement in `git blame`. Monthly snapshots where a single commit touches more than 30% of "
-        + "tracked source files are flagged (`is_bulk_event_suspected = TRUE`) "
-        + '{% sidenote "bulk-filter" %}Excluding flagged bulk-event months shifts the overall pooled '
-        + f"source half-life by {delta_hl} months, so the main results are not driven by isolated "
-        + "formatting sweeps.{% endsidenote %}.",
-        "",
-        "### 3.5 Metric and Layer Definitions",
-        "Table 0 defines the survival metrics, creation eras, and file layers used in Section 4:",
-        "",
-        "| Term / Layer | Definition | Interpretation |",
-        "| :--- | :--- | :--- |",
-        "| `Series` | Count of `(repository, author_year)` cohorts | "
-        + "Larger counts give tighter statistical estimates. |",
-        "| `Pooled Half-Life (mo)` | Months until the mean survival curve drops to 50% | "
-        + "`N/A` means the cohort average stayed above 50% across the observation window. |",
-        "| `Median Cohort Half-Life (mo)` | Median time to 50% among cohorts that reached 50% | "
-        + "Captures fast-churning codebases even when `Pooled Half-Life` is `N/A`. |",
-        "| `12m / 24m Survival` | Share of peak lines surviving 12 and 24 months later | "
-        + "Higher percentages mean greater short-term code stability. |",
-        "| `Effective Age (yr)` | Line-weighted mean age of surviving source code | "
-        + "Rising values point to aging codebases; flat or falling values point to rapid replacement. |",
-        "| `source` / `test` / `docs` / `config_ci` | Application code, tests, documentation, and CI/build config | "
-        + "Vendored libraries (`vendor`) and lockfiles (`generated_lockfile`) are excluded from survival curves. |",
-        "| `pre_2018` / `2019_2022` / `2023_2026` | Repository creation era strata (Pre-LLM vs. AI-Era) | "
-        + "Balances mature infrastructure projects against newer AI-era repositories. |",
-        "",
-        "## 4. Empirical Results",
-        f"Across {_as_int(ctx['total_repos'])} repositories ({source_millions:.2f}M source lines), the overall pooled "
-        + f"source half-life is {overall_hl} months, and the median cohort half-life is {overall_med} months.",
-        "",
-        "### 4.1 Era Comparison and Development Velocity",
-        "Table 1 summarizes cohort survival for Pre-LLM (2019-2022) and AI-Era (2023-2026) cohorts, and "
-        + "Figure 1 plots their survival trajectories by cohort age.",
-        "",
-        era_header,
-        era_align,
-        pre_row,
-        ai_row,
-        "",
-        f"Among cohorts that reach 50% replacement, 2023-2026 code has a median cohort half-life of {ai_med} months "
-        + f"compared to {pre_med} months for 2019-2022 code (Mann-Whitney p = `{p_val}`). "
-        + "`Pooled Half-Life` can still read `N/A` while `12m/24m Survival` stays higher in the AI-Era "
-        + "cohort because 2023-2026 cohorts have shorter observation windows (right-censoring) and many "
-        + "young repositories are still growing. As a result, the overall average has not crossed 50% "
-        + "even though the subset of cohorts that *do* turn over reaches 50% replacement sooner.",
-        "",
-        f"![Figure 1: Era Survival Comparison]({img_prefix}/era_survival.png)",
-        "",
-        "*Figure 1: Source code survival (%) by cohort age for Pre-LLM (2019-2022) versus AI-Era (2023-2026) cohorts. "
-        + "Steeper downward slopes show faster replacement; the AI-Era curve stops earlier because its "
-        + "calendar observation window is shorter.*",
-        "",
-    ]
+    era_table = "\n".join([era_header, era_align, pre_row, ai_row])
 
+    era_velocity_section = ""
     velocity = cast(list[JsonDict], ctx["era_velocity"])
     if velocity:
-        lines.extend(
-            [
-                "Table 2 reports monthly commit, contributor, and line-addition velocity across repository "
-                + "creation eras after excluding flagged bulk-formatter months.",
-                "",
-                "| Era Cohort | Repos | Avg Commits/Mo | Avg Authors/Mo | Avg Lines Added/Mo |",
-                "| :--- | ---: | ---: | ---: | ---: |",
-            ]
-        )
+        vel_lines = [
+            "Table 2 reports monthly commit, contributor, and line-addition velocity across repository "
+            + "creation eras after excluding flagged bulk-formatter months.",
+            "",
+            "| Era Cohort | Repos | Avg Commits/Mo | Avg Authors/Mo | Avg Lines Added/Mo |",
+            "| :--- | ---: | ---: | ---: | ---: |",
+        ]
         for row in velocity:
-            lines.append(
+            vel_lines.append(
                 f"| `{row['era_cohort']}` | {row['repos']} | {row['avg_commits_per_month']} | "
                 + f"{row['avg_authors_per_month']} | {row['avg_lines_added_per_month']} |"
             )
-        lines.extend(
+        vel_lines.extend(
             [
                 "",
                 "Newer repositories (`2023_2026`) have much higher monthly commit and line-addition rates "
                 + "than older cohorts, pairing higher short-term volume with faster turnover.",
-                "",
             ]
         )
+        era_velocity_section = "\n".join(vel_lines)
 
     age_yearly = cast(list[JsonDict], ctx["effective_age_yearly"])
     age_note = "A rising slope indicates that older foundational code remains intact as repositories mature."
@@ -1354,230 +1174,101 @@ def generate_quarterly_report(
             + f"to {end_age:.2f} years as older modules aged alongside newly written code."
         )
 
-    lines.extend(
-        [
-            "### 4.2 Effective Age of Surviving Source Code",
-            "Figure 2 tracks the line-weighted mean age of surviving source code across calendar snapshot years.",
-            "",
-            f"![Figure 2: Effective Age of Source Code]({img_prefix}/effective_age_trend.png)",
-            "",
-            "*Figure 2: Line-weighted mean age (years) of surviving source code by snapshot year.*",
-            "",
-            age_note,
-            "",
-            "### 4.3 Language Half-Life and Test Density",
-            "Table 3 ranks the top 15 programming languages by observed cohort series count, alongside pooled "
-            + "half-life, median cohort half-life, and 12-month survival. Figure 3 compares median half-lives across "
-            + "languages, and Figure 4 presents latest-snapshot test-to-source ratios.",
-            "",
-            "| Language | Series | Pooled Half-Life (mo) | Median Cohort Half-Life (mo) | 12m Survival |",
-            "| :--- | ---: | ---: | ---: | ---: |",
-        ]
-    )
     sorted_langs = sorted(
         by_lang.items(),
         key=lambda item: _as_int(_as_dict(item[1]).get("n_series")),
         reverse=True,
     )[:15]
-    for lang, raw_summary in sorted_langs:
-        summary = _as_dict(raw_summary)
-        lines.append(
-            f"| `{lang}` | {_as_int(summary.get('n_series'))} | "
-            + f"{_fmt_num(_as_float(summary.get('half_life_months')))} | "
-            + f"{_fmt_num(_as_float(summary.get('median_repo_half_life_months')))} | "
-            + f"{_fmt_pct(_as_float(summary.get('survival_12m')))} |"
-        )
-    lines.extend(
-        [
-            "",
-            f"![Figure 3: Source Code Half-Life by Language]({img_prefix}/language_halflife.png)",
-            "",
-            "*Figure 3: Median source code half-life in months across major programming languages.*",
-            "",
-            "Systems and data-oriented languages tend to have longer half-lives than web-scripting "
-            + "ecosystems, where APIs and tooling turn over more quickly.",
-            "",
-            f"![Figure 4: Language Test-to-Source Ratio]({img_prefix}/language_test_ratio.png)",
-            "",
-            "*Figure 4: Ratio of test lines to application source lines in the latest repository snapshot.*",
-            "",
-            "A ratio above `1.0x` indicates that a language ecosystem maintains more lines of automated "
-            + "tests than application source code, whereas lower ratios signal leaner test suites or "
-            + "externalized integration testing.",
-            "",
-        ]
+    language_rows = "\n".join(
+        f"| `{lang}` | {_as_int(_as_dict(raw_summary).get('n_series'))} | "
+        + f"{_fmt_num(_as_float(_as_dict(raw_summary).get('half_life_months')))} | "
+        + f"{_fmt_num(_as_float(_as_dict(raw_summary).get('median_repo_half_life_months')))} | "
+        + f"{_fmt_pct(_as_float(_as_dict(raw_summary).get('survival_12m')))} |"
+        for lang, raw_summary in sorted_langs
     )
 
-    lines.extend(
-        [
-            "### 4.4 Core Versus Periphery Survival and Composition Ratios",
-            "Table 4 disaggregates survival across `source`, `test`, `docs`, and `config_ci` layers. Figure 5 "
-            + "compares layer survival curves, and Figure 6 tracks non-source-to-source ratios over time.",
-            "",
-            "| Category | Series | Pooled Half-Life (mo) | Median Cohort Half-Life (mo) | 12m Survival |",
-            "| :--- | ---: | ---: | ---: | ---: |",
-        ]
-    )
-    for cat in ("source", "test", "docs", "config_ci"):
-        summary = _as_dict(by_cat.get(cat))
-        lines.append(
-            f"| `{cat}` | {_as_int(summary.get('n_series'))} | "
-            + f"{_fmt_num(_as_float(summary.get('half_life_months')))} | "
-            + f"{_fmt_num(_as_float(summary.get('median_repo_half_life_months')))} | "
-            + f"{_fmt_pct(_as_float(summary.get('survival_12m')))} |"
-        )
-    lines.extend(
-        [
-            "",
-            f"![Figure 5: Core vs Periphery Survival]({img_prefix}/category_survival.png)",
-            "",
-            "*Figure 5: Surviving code (%) by file category and cohort age (months).*",
-            "",
-            f"![Figure 6: Test, Docs and Config Ratios Over Time]({img_prefix}/category_ratios_trend.png)",
-            "",
-            "*Figure 6: Annual ratios of test, documentation, and configuration lines relative to source lines.*",
-            "",
-            "Across cohorts, test suites and CI/build configs (`config_ci`) outlast application "
-            + "`source` code. Teams rewrite application logic more often than they rewrite their "
-            + "test harnesses and build setups.",
-            "",
-        ]
+    category_rows = "\n".join(
+        f"| `{cat}` | {_as_int(_as_dict(by_cat.get(cat)).get('n_series'))} | "
+        + f"{_fmt_num(_as_float(_as_dict(by_cat.get(cat)).get('half_life_months')))} | "
+        + f"{_fmt_num(_as_float(_as_dict(by_cat.get(cat)).get('median_repo_half_life_months')))} | "
+        + f"{_fmt_pct(_as_float(_as_dict(by_cat.get(cat)).get('survival_12m')))} |"
+        for cat in ("source", "test", "docs", "config_ci")
     )
 
+    stack_shifts_section = ""
     stack_shifts = cast(list[JsonDict], ctx["stack_shifts"])
     if stack_shifts:
-        lines.extend(
-            [
-                "### 4.5 Dependency Ecosystem Shifts",
-                "Table 5 compares repository adoption of selected Python and JavaScript dependencies "
-                + "between 2020 and 2026.",
-                "",
-                "| Package | Repos (2020) | Repos (2026) |",
-                "| :--- | ---: | ---: |",
-            ]
-        )
+        shift_lines = [
+            "### 3.5 Dependency Ecosystem Shifts",
+            "Table 5 compares repository adoption of selected Python and JavaScript dependencies "
+            + "between 2020 and 2026.",
+            "",
+            "| Package | Repos (2020) | Repos (2026) |",
+            "| :--- | ---: | ---: |",
+        ]
         for dep in stack_shifts:
-            lines.append(f"| `{dep['package']}` | {dep['repos_2020']} | {dep['repos_2026']} |")
-        lines.extend(
+            shift_lines.append(f"| `{dep['package']}` | {dep['repos_2020']} | {dep['repos_2026']} |")
+        shift_lines.extend(
             [
                 "",
                 "Comparing 2020 against 2026 manifest declarations shows ecosystem-wide library "
                 + "replacements (such as modern linters, async HTTP clients, and smaller date utilities) "
                 + "that help explain dependency-driven rewrites.",
-                "",
             ]
         )
+        stack_shifts_section = "\n".join(shift_lines)
 
     rewrite_scope = "within the latest 3-month quarter window" if qoq is not None else "across the full history"
-    lines.extend(
-        [
-            "### 4.6 Largest Non-Bulk Rewrites",
-            f"Table 6 lists the five largest single-month line swings {rewrite_scope} outside flagged bulk events.",
-            "",
-            "| Repo | Month | Commits | Authors | Lines Added | Lines Deleted | Scrape Status |",
-            "| :--- | :--- | ---: | ---: | ---: | ---: | :--- |",
-        ]
-    )
-    for ev in cast(list[JsonDict], ctx["notable_events"]):
-        lines.append(
-            f"| `{ev['repo_id']}` | `{ev['snapshot_date']}` | {ev['commits_in_month']} | "
-            + f"{ev['unique_authors_in_month']} | {ev['lines_added_in_month']} | "
-            + f"{ev['lines_deleted_in_month']} | `{ev['scrape_status']}` |"
-        )
-    if not ctx["notable_events"]:
-        lines.append("| _None recorded_ | - | 0 | 0 | 0 | 0 | - |")
-    lines.extend(
-        [
-            "",
-            "These entries are localized refactors or code-generation bursts that stayed below the "
-            + "30%-file bulk-event threshold while still changing many lines.",
-            "",
-        ]
-    )
+    notable_lines = [
+        f"| `{ev['repo_id']}` | `{ev['snapshot_date']}` | {ev['commits_in_month']} | "
+        + f"{ev['unique_authors_in_month']} | {ev['lines_added_in_month']} | "
+        + f"{ev['lines_deleted_in_month']} | `{ev['scrape_status']}` |"
+        for ev in cast(list[JsonDict], ctx["notable_events"])
+    ]
+    if not notable_lines:
+        notable_lines = ["| _None recorded_ | - | 0 | 0 | 0 | 0 | - |"]
 
     ai_qoq_s = _fmt_delta(_as_float(qoq.get("ai_era_median_half_life_delta_mo")), " mo")
     pre_qoq_s = _fmt_delta(_as_float(qoq.get("pre_llm_median_half_life_delta_mo")), " mo")
     ov_qoq_s = _fmt_delta(_as_float(qoq.get("overall_half_life_delta_mo")), " mo")
-    lines.extend(
-        [
-            "## 5. Quarterly Shift Checks and Reproduction",
-            f"Quarterly editions isolate quarter-over-quarter changes up to `{curr_end}` relative to "
-            + f"the prior quarter (`{prev_end}`), leaving multi-decade structural hypotheses to the annual paper.",
-            "",
-            "| Quarterly Shift Check | Prior vs. Current Delta |",
-            "| :--- | ---: |",
-            f"| Overall pooled source half-life shift | {ov_qoq_s} |",
-            f"| Pre-LLM (2019-2022) median cohort half-life shift | {pre_qoq_s} |",
-            f"| AI-Era (2023-2026) median cohort half-life shift | {ai_qoq_s} |",
-            "",
-            "### 5.1 Quarterly Scope Assumptions",
-            "Quarterly shift tables evaluate the frozen `samples/base_sample.json` cohort up to "
-            + f"`{curr_end}` against `{prev_end}`, restricting Table 6 rewrite highlights to the "
-            + "latest 3-month window.",
-            "",
-            "### 5.2 Reproduction Steps",
-            "Regenerate this quarterly QoQ report directly from the Parquet warehouse:",
-            "",
-            "```bash",
-            "uv run python scripts/generate_quarterly_report.py "
-            + f"--warehouse-dir warehouse --quarter {resolved_quarter}",
-            "```",
-            "",
-        ]
-    )
 
-    lines.extend(
-        [
-            "## 6. Discussion and Threats to Validity",
-            "### 6.1 Implications for Practitioners and Researchers",
-            "For engineering leads, shorter median half-lives in recent cohorts mean review and CI "
-            + "pipelines should be tuned for frequent rewrites rather than assuming multi-year stability "
-            + "in application `source` files. Because `test` and `config_ci` layers last longer than "
-            + "`source` code, clear test harnesses carry across multiple application rewrites.",
-            "",
-            "For empirical researchers, separating `Pooled Half-Life` from `Median Cohort Half-Life` "
-            + "and filtering bulk-formatter events keeps right-censored growth and automated linting "
-            + "from looking like manual developer churn.",
-            "",
-            "### 6.2 Threats to Validity",
-            "Line-level `git blame` attributes reformatting, indentation edits, and cross-file moves "
-            + "to the modifying commit, which can overstate semantic rewrites; bulk-event filtering "
-            + "reduces noise from large formatter sweeps. AI-era cohorts (2023-2026) also have shorter "
-            + "observation windows than 2019-2022 cohorts, causing right-censoring in pooled half-life "
-            + "estimates. Finally, corpus discovery targets active, starred public GitHub repositories "
-            + "and may not match closed-source enterprise monorepos.",
-            "",
-            "## 7. Conclusion and Reproducibility",
-            f"This study analyzed {_as_int(ctx['total_repos'])} open-source repositories covering "
-            + f"{source_millions:.2f}M source lines and measured differences in code longevity across "
-            + "eras, programming languages, and file layers. Subsequent quarterly releases will extend "
-            + "this tracking on the same frozen base sample.",
-            "",
-            "The pipeline generates all Parquet tables, Zenodo archives, Hugging Face dataset releases, "
-            + "and `observatory_export/index.json` deterministically from the same warehouse.",
-            "",
-            "## References",
-            '[1] M. M. Lehman, "Programs, life cycles, and laws of software evolution," '
-            + "Proc. IEEE, vol. 68, no. 9, pp. 1060-1076, Sep. 1980.",
-            '[2] H. Kagdi, M. L. Collard, and J. I. Maletic, "A survey and taxonomy of approaches for '
-            + 'mining software repositories in the context of software evolution," '
-            + "J. Softw. Maint. Evol., vol. 19, no. 2, pp. 77-131, 2007.",
-            '[3] N. Nagappan and T. Ball, "Use of relative code churn measures to predict system '
-            + 'defect density," in Proc. ICSE, 2005, pp. 284-292.',
-            '[4] F. Hassan, "Predicting faults using the complexity of code changes," '
-            + "in Proc. ICSE, 2009, pp. 78-88.",
-            '[5] S. Peng et al., "The impact of AI on developer productivity: Evidence from '
-            + 'GitHub Copilot," arXiv:2302.06590, 2023.',
-            '[6] A. Ziegler et al., "Measuring GitHub Copilot\'s impact on productivity," '
-            + "Commun. ACM, vol. 67, no. 3, pp. 54-63, Mar. 2024.",
-            '[7] R. Bird et al., "The promises and perils of mining Git," ' + "in Proc. MSR, 2009, pp. 1-10.",
-            '[8] A. Sayyed, "Project Theseus: Stratified Open-Source Code Survival Dataset and Engine," '
-            + "GitHub, 2026.",
-            "",
-        ]
+    report_text = report_templates.render_markdown_template(
+        _QUARTERLY_TEMPLATE_PATH,
+        {
+            "quarter_label": quarter_label,
+            "today_iso": today_iso,
+            "excerpt_text": excerpt_text,
+            "total_repos": _as_int(ctx["total_repos"]),
+            "completed_repos": _as_int(ctx["completed_repos"]),
+            "partial_repos": _as_int(ctx["partial_repos"]),
+            "source_millions": f"{source_millions:.2f}",
+            "all_millions": f"{all_millions:.2f}",
+            "min_date": ctx["min_date"],
+            "max_date": ctx["max_date"],
+            "overall_hl": overall_hl,
+            "overall_med": overall_med,
+            "pre_med": pre_med,
+            "ai_med": ai_med,
+            "p_val": p_val,
+            "qoq_summary_line": qoq_summary_line,
+            "base_sample_note": base_sample_note,
+            "delta_hl": delta_hl,
+            "era_table": era_table,
+            "img_prefix": img_prefix,
+            "era_velocity_section": era_velocity_section,
+            "age_note": age_note,
+            "language_rows": language_rows,
+            "category_rows": category_rows,
+            "stack_shifts_section": stack_shifts_section,
+            "rewrite_scope": rewrite_scope,
+            "notable_events_rows": "\n".join(notable_lines),
+            "curr_end": curr_end,
+            "prev_end": prev_end,
+            "ov_qoq_s": ov_qoq_s,
+            "pre_qoq_s": pre_qoq_s,
+            "ai_qoq_s": ai_qoq_s,
+        },
     )
-
-    report_text = "\n".join(lines)
     chart_pngs = [
         era_stem.with_suffix(".png"),
         lang_stem.with_suffix(".png"),
@@ -1586,7 +1277,7 @@ def generate_quarterly_report(
         ratio_stem.with_suffix(".png"),
         lang_ratio_stem.with_suffix(".png"),
     ]
-    _validate_report(report_text, chart_pngs, eyebrow_text)
+    _validate_report(report_text, chart_pngs)
 
     resolved_out.mkdir(parents=True, exist_ok=True)
     report_path = resolved_out / f"report_{resolved_quarter}.md"

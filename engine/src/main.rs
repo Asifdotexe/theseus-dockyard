@@ -33,11 +33,17 @@ struct Args {
     #[arg(short, long)]
     repo_path: PathBuf,
     /// Path to the raw JSONL output file where snapshot lines will be appended
-    #[arg(short, long)]
+    #[arg(short, long, default_value = "snapshots.jsonl")]
     output: PathBuf,
     /// Path to the JSON state file storing per-file line counts for incremental runs
-    #[arg(short, long)]
+    #[arg(short, long, default_value = "state.json")]
     state: PathBuf,
+    /// Run commit-header & AI-agent telemetry only (0 blobs, 0 blame) and exit
+    #[arg(long, default_value_t = false)]
+    commit_telemetry_only: bool,
+    /// Output JSONL path for --commit-telemetry-only mode
+    #[arg(long)]
+    commit_telemetry_output: Option<PathBuf>,
     /// Optional explicit path to save fossil discovery records (Genesis and Survivor)
     #[arg(long)]
     fossils: Option<PathBuf>,
@@ -1205,6 +1211,25 @@ fn main() {
     if !args.repo_path.exists() {
         error!("Repository path does not exist: {:?}", args.repo_path);
         exit(1);
+    }
+    if args.commit_telemetry_only {
+        let out_path = args
+            .commit_telemetry_output
+            .clone()
+            .unwrap_or_else(|| args.output.clone());
+        let repo = Repository::open(&args.repo_path).unwrap_or_else(|e| {
+            error!("Failed to open repository {:?}: {e}", args.repo_path);
+            exit(1);
+        });
+        let months = telemetry::scan_commit_headers(&repo, &out_path).unwrap_or_else(|e| {
+            error!("Commit-header telemetry scan failed: {e}");
+            exit(1);
+        });
+        info!(
+            "Wrote {months} monthly commit-telemetry records to {:?}",
+            out_path
+        );
+        return;
     }
 
     info!("Starting Theseus Engine for {:?}", args.repo_path);
