@@ -86,21 +86,24 @@ def spearman_correlation(xs: list[float], ys: list[float]) -> tuple[float | None
     return rho, min(max(p_val, 0.0), 1.0)
 
 
-def wilcoxon_signed_rank(diffs: list[float]) -> tuple[float | None, float | None]:
-    """Compute two-sided Wilcoxon signed-rank normal-approx p-value and median diff."""
+def wilcoxon_signed_rank(diffs: list[float]) -> tuple[float | None, float | None, float | None]:
+    """Compute matched-pairs rank-biserial r, median diff, and two-sided Wilcoxon p-value."""
+    med_diff = statistics.median(diffs) if diffs else None
     nonzero = [d for d in diffs if d != 0.0]
     if len(nonzero) < MIN_GROUP_N:
-        return (statistics.median(diffs) if diffs else None), None
+        return None, med_diff, None
     ranks = _average_ranks([abs(d) for d in nonzero])
     w_plus = sum(rank for d, rank in zip(nonzero, ranks, strict=True) if d > 0.0)
     n = len(nonzero)
+    total_rank_sum = n * (n + 1) / 2.0
+    rank_biserial_r = (2.0 * w_plus / total_rank_sum) - 1.0 if total_rank_sum > 0.0 else 0.0
     mean_w = n * (n + 1) / 4.0
     std_w = math.sqrt(n * (n + 1) * (2 * n + 1) / 24.0)
     if std_w == 0.0:
-        return statistics.median(diffs), 1.0
+        return rank_biserial_r, med_diff, 1.0
     z = (w_plus - mean_w) / std_w
     p_val = math.erfc(abs(z) / math.sqrt(2.0))
-    return statistics.median(diffs), min(max(p_val, 0.0), 1.0)
+    return rank_biserial_r, med_diff, min(max(p_val, 0.0), 1.0)
 
 
 def holm_bonferroni(p_values: list[float | None]) -> list[float | None]:
@@ -312,7 +315,7 @@ def evaluate_hypotheses(
     # H2: Paired within-repo test+config_ci vs source 12m survival
     paired_repos = sorted(set(repo_mean_source) & set(repo_mean_scaffold))
     paired_diffs = [repo_mean_scaffold[rid] - repo_mean_source[rid] for rid in paired_repos]
-    med_diff, p_h2 = wilcoxon_signed_rank(paired_diffs)
+    r_h2, med_diff, p_h2 = wilcoxon_signed_rank(paired_diffs)
     h2: JsonDict = {
         "id": "H2",
         "question": "Do test suites and CI configs outlast application source code?",
@@ -326,8 +329,9 @@ def evaluate_hypotheses(
         if paired_repos
         else None,
         "median_b": round(statistics.median([repo_mean_source[r] for r in paired_repos]), 4) if paired_repos else None,
-        "effect_label": "Median delta",
-        "effect_size": round(med_diff, 4) if med_diff is not None and p_h2 is not None else None,
+        "median_delta": round(med_diff, 4) if med_diff is not None else None,
+        "effect_label": "Rank-biserial r",
+        "effect_size": round(r_h2, 4) if r_h2 is not None and p_h2 is not None else None,
         "p_raw": round(p_h2, 6) if p_h2 is not None else None,
         "p_adj": None,
         "verdict": "Pending" if p_h2 is not None else "Insufficient Data",
