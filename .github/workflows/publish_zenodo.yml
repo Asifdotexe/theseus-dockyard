@@ -1,0 +1,102 @@
+name: publish-zenodo
+
+on:
+  schedule:
+    - cron: "0 6 1 1,4,7,10 *"
+    - cron: "0 6 31 12 *"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v2026.Q4; leave blank for current UTC quarter)"
+        required: false
+        default: ""
+      zenodo_sandbox:
+        description: "Use Zenodo Sandbox (1) or Production (0)"
+        required: true
+        default: "1"
+      zenodo_record_id:
+        description: "Existing Zenodo record ID for single-dataset newversion (leave blank for first release)"
+        required: false
+        default: ""
+      scrape_run_id:
+        description: "Optional scrape.yml run ID to fetch warehouse-parquet (defaults to Hugging Face mirror)"
+        required: false
+        default: ""
+      trigger_hf:
+        description: "Trigger publish-huggingface workflow after minting the Zenodo DOI"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  zenodo:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository (SHA-256)
+        run: |
+          BRANCH="${{ github.ref_name }}"
+          git clone --depth=1 --branch "$BRANCH" "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" .
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: "latest"
+
+      - name: Set up Python and dependencies
+        run: uv sync --frozen
+
+      - name: Fetch warehouse Parquet tables
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          mkdir -p warehouse
+          if [ -n "${{ inputs.scrape_run_id }}" ]; then
+            gh run download "${{ inputs.scrape_run_id }}" --repo "${{ github.repository }}" -n warehouse-parquet -D warehouse
+          else
+            uv run python -c "
+          import os
+          from huggingface_hub import hf_hub_download
+          repo_id = 'AsifSayyed/theseus-warehouse'
+          token = os.getenv('HF_TOKEN') or None
+          for fname in ['repos_metadata.parquet', 'snapshots.parquet', 'snapshot_activity.parquet', 'dependencies.parquet', 'fossils_metadata.parquet']:
+              hf_hub_download(repo_id=repo_id, filename=fname, repo_type='dataset', local_dir='warehouse', token=token)
+          "
+          fi
+
+      - name: Publish to Zenodo (DOI first)
+        id: zenodo_pub
+        env:
+          ZENODO_TOKEN: ${{ secrets.ZENODO_TOKEN }}
+        run: |
+          SANDBOX_VAL="${{ inputs.zenodo_sandbox || vars.ZENODO_SANDBOX || '1' }}"
+          RECORD_ID="${{ inputs.zenodo_record_id || vars.ZENODO_RECORD_ID || '' }}"
+          ARGS=(--warehouse-dir warehouse --zenodo-only --zenodo-sandbox "$SANDBOX_VAL" --auto-zenodo-record)
+          if [ -n "${{ inputs.tag }}" ]; then
+            ARGS+=(--tag "${{ inputs.tag }}")
+          fi
+          if [ -n "$RECORD_ID" ]; then
+            ARGS+=(--zenodo-record-id "$RECORD_ID")
+          fi
+          OUTPUT=$(uv run python scripts/publish_dataset.py "${ARGS[@]}")
+          echo "$OUTPUT"
+          DOI=$(echo "$OUTPUT" | sed -n 's/^\[OK\]   Zenodo DOI: //p' | tail -n 1)
+          echo "zenodo_doi=$DOI" >> "$GITHUB_OUTPUT"
+
+      - name: Trigger Hugging Face publish with minted DOI
+        if: ${{ inputs.trigger_hf || github.event_name == 'schedule' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ARGS=(-f "zenodo_doi=${{ steps.zenodo_pub.outputs.zenodo_doi }}")
+          if [ -n "${{ inputs.tag }}" ]; then
+            ARGS+=(-f "tag=${{ inputs.tag }}")
+          fi
+          if [ -n "${{ inputs.scrape_run_id }}" ]; then
+            ARGS+=(-f "scrape_run_id=${{ inputs.scrape_run_id }}")
+          fi
+          gh workflow run publish_huggingface.yml --repo "${{ github.repository }}" --ref "${{ github.ref_name }}" "${ARGS[@]}"
