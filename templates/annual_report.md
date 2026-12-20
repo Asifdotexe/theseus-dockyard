@@ -3,7 +3,9 @@ layout: post
 title: "The Theseus Index: {{year}} Wrapped (Annual Year-over-Year Analysis)"
 author: Asif Sayyed
 date: {{today_iso}}
+description: {{excerpt_text}}
 excerpt: "{{excerpt_text}}"
+image: /assets/images/reports/report-annual.webp
 tags:
   - yearly
   - theseus
@@ -19,7 +21,7 @@ tags:
 }
 </style>
 
-<!-- TODO: Add the annual report banner image here (e.g., ![The Theseus Index: {{year}} Wrapped]({{img_prefix}}/banner.png)) -->
+![The Theseus Index: 2026 Wrapped](assets/images/reports/report-annual.webp)
 
 ## Abstract
 Codebases rarely sit still. Dependencies get swapped out, files get rewritten, dependency bots open automated pull requests, and AI coding assistants are changing how fast new code lands. Knowing what actually sticks versus what gets rewritten helps engineering teams make better calls on tech stack longevity, test investment, dependency hygiene, and AI workflow adoption.
@@ -48,7 +50,7 @@ Table 0 defines every term, size tier, and telemetry metric used in this report:
 ## 2. Methodology: Fair Year-over-Year Comparison
 Publishing an annual report in December creates a partial-month gap for December {{year}}. To keep both comparison windows strictly equal, each period spans 12 full months: `{{a_start}}` through `{{a_end}}` ({{prev_year}}) and `{{b_start}}` through `{{b_end}}` ({{year}}) {% sidenote "equal-horizon" %}Dropping partial December data keeps incomplete commit logs from artificially lowering year-end churn and dependency counts.{% endsidenote %}.
 
-Only repositories with snapshots in both windows (`N = {{matched_n}}`) enter the comparative language and retention tables. Retention in each 12-month window tracks lines written before the window starts that survive untouched to its final month {% sidenote "retention-def" %}If a file is slightly reorganized and Git attributes a few extra lines back to an earlier year, capping retention at 100% keeps that single-file quirk from skewing the average.{% endsidenote %}.
+Only repositories with snapshots in both windows (`N = {{matched_n}}`) enter the comparative language and retention tables. The underlying corpus is stratified across 15 buckets (5 language strata by 3 repository creation eras, excluding forks, mirrors, and archives) so newer ecosystems and mature systems projects are both represented; percentage shares in Section 3.1 reflect total source lines within this stratified sample rather than raw GitHub market share. Retention in each 12-month window tracks lines written before the window starts that survive untouched to its final month {% sidenote "retention-def" %}If a file is slightly reorganized and Git attributes a few extra lines back to an earlier year, capping retention at 100% keeps that single-file quirk from skewing the average.{% endsidenote %}.
 
 ## 3. Empirical Findings
 ### 3.1 Language Share Shifts
@@ -103,16 +105,16 @@ Across the matched 12-month windows, average monthly bot commit share {{bot_dir}
 **Interpretation:**
 <!-- TODO: Add author interpretation / developer takeaway for Figure 4. -->
 
-| Size Tier | {{prev_year}} Retention | {{year}} Retention |
-| :--- | ---: | ---: |
+| Size Tier | {{prev_year}} Repos | {{prev_year}} Retention | {{year}} Repos | {{year}} Retention |
+| :--- | ---: | ---: | ---: | ---: |
 {{retention_rows}}
 
 ### 3.5 Ecosystem Tooling Migrations and Dependency Footprint
-![Eight-panel small-multiples line chart tracking Python tooling migrations across formatting, package management, type checking, web frameworks, ASGI servers, validation, HTTP clients, and DataFrames]({{img_prefix}}/wrapped_migrations_python.png)
+![Seven-panel small-multiples line chart tracking Python tooling migrations across formatting, type checking, web frameworks, ASGI servers, validation, HTTP clients, and DataFrames]({{img_prefix}}/wrapped_migrations_python.png)
 
 *Figure 5: Python ecosystem tooling migrations (2010-{{year}}), showing declared manifest dependencies.*
 
-- **How to read this chart:** Each panel pairs Python incumbents (slate grey) against challengers (red/blue). Note that `poetry`, `pipenv`, and `uv` counts reflect packages explicitly declared in dependency lists rather than `[tool.*]` metadata.
+- **How to read this chart:** Each panel pairs Python incumbents (slate grey) against challengers (red/blue) across matched repositories {% sidenote "calendar-vs-window" %}Figures 5-8 group snapshots by calendar year (`{{year}}-01` to `{{year}}-11`), whereas Tables 2-3 use the 12-month Wrapped window (`{{prev_year}}-12` to `{{year}}-11`). Any matched repositories whose latest snapshot fell in `{{prev_year}}-12` account for the small repo-count offset between Tables 2-3 and Figures 5-8.{% endsidenote %}.
 
 **Interpretation:**
 <!-- TODO: Add author interpretation / developer takeaway for Figure 5. -->
@@ -154,7 +156,7 @@ Across the matched 12-month windows, average monthly bot commit share {{bot_dir}
 <!-- TODO: Add author interpretation / developer takeaway for Figure 9. -->
 
 ### 3.6 Confirmatory Hypotheses: Questions & Answers (H1-H6)
-To separate real engineering patterns from random noise, we tested six common questions about codebase longevity. Each question below gives a plain Yes or No answer based on whether the data cleared our statistical threshold after correcting for testing six hypotheses at once ($p_{\text{adj}} < 0.05$). "Supported" means the pattern is unlikely to be a fluke; "Null Retained" means the data did not show enough evidence to rule out random chance. Full null/alternative hypotheses and test statistics are in the sidenotes.
+To separate real engineering patterns from random noise, we tested six common questions about codebase longevity. Each question below gives a plain Yes or No answer based on whether the data cleared our statistical threshold after correcting for testing six hypotheses at once ($p_{\text{adj}} < 0.05$), and pairs it with the effect-size magnitude (where $| \delta | < 0.147$ or $|r|, |\rho| < 0.10$ is a negligible practical effect even when large sample sizes make $p_{\text{adj}}$ small). Note that H4 tests all-years cohort survival at age $t = 12$ months ($n = 59$ Large+Monorepo cohorts), which is a different population from the 12-month calendar-window retention in Table 4. Full null/alternative hypotheses and test statistics are in the sidenotes.
 
 {{hypotheses_qa}}
 
