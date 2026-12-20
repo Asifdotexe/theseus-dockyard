@@ -93,7 +93,7 @@ def test_generate_theseus_wrapped_excludes_partial_december_and_renders_svgs(tmp
 
     assert text.startswith("---\nlayout: post\n")
     assert 'title: "The Theseus Index: 2026 Wrapped (Annual Year-over-Year Analysis)"' in text
-    assert "<!-- TODO: Add the annual report banner image here" in text
+    assert "![The Theseus Index: 2026 Wrapped](assets/images/reports/report-annual.webp)" in text
     assert "<svg xmlns=" not in text
     assert "author: Asif Sayyed\n" in text
     assert "  - yearly\n  - theseus\n" in text
@@ -115,8 +115,8 @@ def test_generate_theseus_wrapped_excludes_partial_december_and_renders_svgs(tmp
     assert "#### H1." in text
     assert "**Check details:**" in text
     assert "Null hypothesis ($H_0$):" in text
-    assert "Null Retained" in text
-    assert "Supported" in text
+    assert "Insufficient Data" in text
+    assert "effect-size magnitude" in text
     assert 'sidenote "h1-method"' in text
     assert "p_{\\text{adj}} = 0.0000" not in text
     assert generate_annual_report._format_p_value(0.0, compact=True) == "p < 0.0001"

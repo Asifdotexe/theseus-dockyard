@@ -21,182 +21,26 @@ matplotlib.use("Agg")
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from scripts import evaluate_hypotheses, freeze_base_sample, generate_quarterly_report, report_templates
+from scripts import (
+    evaluate_hypotheses,
+    freeze_base_sample,
+    generate_quarterly_report,
+    report_templates,
+    warehouse_telemetry,
+)
 
 _ANNUAL_TEMPLATE_PATH = Path(__file__).resolve().parent.parent / "templates" / "annual_report.md"
 
 JsonDict = dict[str, object]
 
-_PanelEntry = tuple[str, str, str]  # (package_name, short_label, role)
-_PanelSpec = tuple[str, tuple[_PanelEntry, ...]]
+_PanelEntry = warehouse_telemetry.PanelEntry
+_PanelSpec = warehouse_telemetry.PanelSpec
 
-_ECOSYSTEM_MIGRATION_SPECS: tuple[tuple[str, str, str, int, int, tuple[_PanelSpec, ...]], ...] = (
-    (
-        "wrapped_migrations_python",
-        "Python",
-        "Formatting, packaging, typing, web, HTTP, and data tooling shifts",
-        4,
-        2,
-        (
-            (
-                "Formatting / Linting",
-                (("black", "black", "incumbent"), ("flake8", "flake8", "incumbent2"), ("ruff", "ruff", "challenger")),
-            ),
-            (
-                "Package Management (Declared)",
-                (("poetry", "poetry", "incumbent"), ("pipenv", "pipenv", "incumbent2"), ("uv", "uv", "challenger")),
-            ),
-            (
-                "Type Checking",
-                (
-                    ("mypy", "mypy", "incumbent"),
-                    ("pyright", "pyright", "challenger"),
-                    ("basedpyright", "basedpyright", "challenger2"),
-                ),
-            ),
-            (
-                "Web Frameworks",
-                (
-                    ("flask", "flask", "incumbent"),
-                    ("django", "django", "incumbent2"),
-                    ("fastapi", "fastapi", "challenger"),
-                ),
-            ),
-            ("ASGI / WSGI Servers", (("gunicorn", "gunicorn", "incumbent"), ("uvicorn", "uvicorn", "challenger"))),
-            ("Validation", (("marshmallow", "marshmallow", "incumbent"), ("pydantic", "pydantic", "challenger"))),
-            ("HTTP Clients", (("requests", "requests", "incumbent"), ("httpx", "httpx", "challenger"))),
-            ("DataFrames", (("pandas", "pandas", "incumbent"), ("polars", "polars", "challenger"))),
-        ),
-    ),
-    (
-        "wrapped_migrations_js",
-        "JavaScript / TypeScript",
-        "Bundlers, testing, linting, validation, dates, state, and ORM shifts",
-        4,
-        2,
-        (
-            (
-                "Bundlers",
-                (
-                    ("webpack", "webpack", "incumbent"),
-                    ("vite", "vite", "challenger"),
-                    ("esbuild", "esbuild", "challenger2"),
-                ),
-            ),
-            ("Unit Testing", (("jest", "jest", "incumbent"), ("vitest", "vitest", "challenger"))),
-            ("E2E Testing", (("cypress", "cypress", "incumbent"), ("@playwright/test", "playwright", "challenger"))),
-            (
-                "Linting / Formatting",
-                (
-                    ("eslint", "eslint", "incumbent"),
-                    ("prettier", "prettier", "incumbent2"),
-                    ("@biomejs/biome", "biome", "challenger"),
-                ),
-            ),
-            (
-                "Validation",
-                (("yup", "yup", "incumbent"), ("zod", "zod", "challenger"), ("valibot", "valibot", "challenger2")),
-            ),
-            (
-                "Date Libraries",
-                (
-                    ("moment", "moment", "incumbent"),
-                    ("dayjs", "dayjs", "challenger"),
-                    ("date-fns", "date-fns", "challenger2"),
-                ),
-            ),
-            (
-                "State Management",
-                (
-                    ("redux", "redux", "incumbent"),
-                    ("zustand", "zustand", "challenger"),
-                    ("jotai", "jotai", "challenger2"),
-                ),
-            ),
-            (
-                "ORM / Database",
-                (
-                    ("typeorm", "typeorm", "incumbent"),
-                    ("drizzle-orm", "drizzle", "challenger"),
-                    ("prisma", "prisma", "challenger2"),
-                ),
-            ),
-        ),
-    ),
-    (
-        "wrapped_migrations_rust",
-        "Rust",
-        "Logging, error handling, CLI parsing, web, async, and HTTP shifts",
-        3,
-        2,
-        (
-            ("Logging", (("log", "log", "incumbent"), ("tracing", "tracing", "challenger"))),
-            (
-                "Error Handling",
-                (
-                    ("failure", "failure", "incumbent"),
-                    ("anyhow", "anyhow", "challenger"),
-                    ("thiserror", "thiserror", "challenger2"),
-                ),
-            ),
-            ("CLI Parsing", (("structopt", "structopt", "incumbent"), ("clap", "clap", "challenger"))),
-            ("Web Frameworks", (("actix-web", "actix-web", "incumbent"), ("axum", "axum", "challenger"))),
-            ("Async Runtimes", (("async-std", "async-std", "incumbent"), ("tokio", "tokio", "challenger"))),
-            ("HTTP Clients", (("hyper", "hyper", "incumbent"), ("reqwest", "reqwest", "challenger"))),
-        ),
-    ),
-    (
-        "wrapped_migrations_go",
-        "Go",
-        "Web routers, structured logging, ORM/DB, and UUID shifts",
-        2,
-        2,
-        (
-            (
-                "Web Routers",
-                (
-                    ("github.com/gorilla/mux", "gorilla/mux", "incumbent"),
-                    ("github.com/gin-gonic/gin", "gin", "challenger"),
-                    ("github.com/go-chi/chi/v5", "chi/v5", "challenger2"),
-                ),
-            ),
-            (
-                "Logging",
-                (
-                    ("github.com/sirupsen/logrus", "logrus", "incumbent"),
-                    ("go.uber.org/zap", "zap", "challenger"),
-                    ("github.com/rs/zerolog", "zerolog", "challenger2"),
-                ),
-            ),
-            (
-                "ORM / Database",
-                (
-                    ("github.com/jinzhu/gorm", "jinzhu/gorm", "incumbent"),
-                    ("gorm.io/gorm", "gorm.io/gorm", "challenger"),
-                    ("github.com/jmoiron/sqlx", "sqlx", "challenger2"),
-                ),
-            ),
-            (
-                "UUID",
-                (
-                    ("github.com/satori/go.uuid", "satori/uuid", "incumbent"),
-                    ("github.com/google/uuid", "google/uuid", "challenger"),
-                ),
-            ),
-        ),
-    ),
-)
-_MIGRATION_PACKAGES: tuple[str, ...] = tuple(
-    pkg for _, _, _, _, _, panels in _ECOSYSTEM_MIGRATION_SPECS for _, entries in panels for pkg, _, _ in entries
-)
-
-SIZE_TIER_ORDER: tuple[str, ...] = (
-    "Small (<10k lines)",
-    "Medium (10k-100k)",
-    "Large (100k-1M)",
-    "Monorepo (>1M)",
-)
-MONTH_NAMES: tuple[str, ...] = ("Dec", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov")
+_ECOSYSTEM_MIGRATION_SPECS = warehouse_telemetry.ECOSYSTEM_MIGRATION_SPECS
+_MIGRATION_PACKAGES = warehouse_telemetry.MIGRATION_PACKAGES
+SIZE_TIER_ORDER = warehouse_telemetry.SIZE_TIER_ORDER
+MONTH_NAMES = warehouse_telemetry.MONTH_NAMES
+_AGENT_LABELS = warehouse_telemetry.AGENT_LABELS
 
 
 def _as_str(value: object, default: str = "") -> str:
@@ -220,441 +64,16 @@ def _as_float(value: object, default: float = 0.0) -> float:
 
 
 def compute_horizon_windows(year: int) -> tuple[tuple[str, str], tuple[str, str]]:
-    """Return equal 12-month ``(Sample A, Sample B)`` inclusive ``YYYY-MM`` ranges.
-
-    Excludes partial ``YYYY-12`` of ``year`` so both horizons span 12 complete months
-    (``Dec .. Nov``).
-    """
-    sample_a = (f"{year - 2:04d}-12", f"{year - 1:04d}-11")
-    sample_b = (f"{year - 1:04d}-12", f"{year:04d}-11")
-    return sample_a, sample_b
+    """Return equal 12-month ``(Sample A, Sample B)`` inclusive ``YYYY-MM`` ranges."""
+    return warehouse_telemetry.compute_horizon_windows(year)
 
 
 def _month_list(start_ym: str, end_ym: str) -> list[str]:
-    sy, sm = int(start_ym[:4]), int(start_ym[5:7])
-    ey, em = int(end_ym[:4]), int(end_ym[5:7])
-    months: list[str] = []
-    cur = sy * 12 + (sm - 1)
-    end = ey * 12 + (em - 1)
-    while cur <= end:
-        months.append(f"{cur // 12:04d}-{(cur % 12) + 1:02d}")
-        cur += 1
-    return months
+    return warehouse_telemetry.month_list(start_ym, end_ym)
 
 
 def _fetch_wrapped_metrics(warehouse_dir: Path, year: int) -> JsonDict:
-    snapshots_path = warehouse_dir / "snapshots.parquet"
-    activity_path = warehouse_dir / "snapshot_activity.parquet"
-    deps_path = warehouse_dir / "dependencies.parquet"
-    if not snapshots_path.exists():
-        raise FileNotFoundError(f"Missing required Parquet table: {snapshots_path}")
-
-    (a_start, a_end), (b_start, b_end) = compute_horizon_windows(year)
-    a_months = _month_list(a_start, a_end)
-    b_months = _month_list(b_start, b_end)
-    snap_posix = snapshots_path.as_posix()
-
-    with duckdb.connect() as conn:
-        # Matched repos present in both Sample A and Sample B (strictly <= b_end, excluding year-12)
-        matched_rows = cast(
-            list[tuple[object, ...]],
-            conn.execute(
-                f"""
-                WITH in_a AS (
-                    SELECT DISTINCT repo_id FROM '{snap_posix}'
-                    WHERE snapshot_date BETWEEN '{a_start}' AND '{a_end}'
-                ),
-                in_b AS (
-                    SELECT DISTINCT repo_id FROM '{snap_posix}'
-                    WHERE snapshot_date BETWEEN '{b_start}' AND '{b_end}'
-                )
-                SELECT a.repo_id FROM in_a a JOIN in_b b ON a.repo_id = b.repo_id
-                """
-            ).fetchall(),
-        )
-        matched_repos = {_as_str(r[0]) for r in matched_rows}
-
-        # 1. Language growth / removal across matched repos (end of Sample A vs end of Sample B)
-        lang_rows = cast(
-            list[tuple[object, ...]],
-            conn.execute(
-                f"""
-                WITH matched AS (
-                    SELECT DISTINCT s1.repo_id
-                    FROM '{snap_posix}' s1
-                    JOIN '{snap_posix}' s2 ON s1.repo_id = s2.repo_id
-                    WHERE s1.snapshot_date BETWEEN '{a_start}' AND '{a_end}'
-                      AND s2.snapshot_date BETWEEN '{b_start}' AND '{b_end}'
-                ),
-                end_a AS (
-                    SELECT s.repo_id, MAX(s.snapshot_date) AS dt
-                    FROM '{snap_posix}' s JOIN matched m ON s.repo_id = m.repo_id
-                    WHERE s.snapshot_date BETWEEN '{a_start}' AND '{a_end}'
-                    GROUP BY s.repo_id
-                ),
-                end_b AS (
-                    SELECT s.repo_id, MAX(s.snapshot_date) AS dt
-                    FROM '{snap_posix}' s JOIN matched m ON s.repo_id = m.repo_id
-                    WHERE s.snapshot_date BETWEEN '{b_start}' AND '{b_end}'
-                    GROUP BY s.repo_id
-                ),
-                la AS (
-                    SELECT s.language, SUM(s.line_count)::BIGINT AS lines_a
-                    FROM '{snap_posix}' s JOIN end_a ea ON s.repo_id = ea.repo_id AND s.snapshot_date = ea.dt
-                    WHERE s.file_category = 'source'
-                    GROUP BY s.language
-                ),
-                lb AS (
-                    SELECT s.language, SUM(s.line_count)::BIGINT AS lines_b
-                    FROM '{snap_posix}' s JOIN end_b eb ON s.repo_id = eb.repo_id AND s.snapshot_date = eb.dt
-                    WHERE s.file_category = 'source'
-                    GROUP BY s.language
-                )
-                SELECT
-                    COALESCE(la.language, lb.language) AS language,
-                    COALESCE(la.lines_a, 0)::BIGINT AS lines_a,
-                    COALESCE(lb.lines_b, 0)::BIGINT AS lines_b,
-                    (COALESCE(lb.lines_b, 0) - COALESCE(la.lines_a, 0))::BIGINT AS net_delta
-                FROM la FULL OUTER JOIN lb ON la.language = lb.language
-                ORDER BY net_delta DESC
-                """
-            ).fetchall(),
-        )
-        total_a = sum(_as_int(r[1]) for r in lang_rows if _as_str(r[0]) not in {"", "other", "lockfile"})
-        total_b = sum(_as_int(r[2]) for r in lang_rows if _as_str(r[0]) not in {"", "other", "lockfile"})
-        languages_yoy: list[JsonDict] = []
-        for r in lang_rows:
-            raw_lang = _as_str(r[0])
-            if raw_lang in {"", "other", "lockfile"}:
-                continue
-            la = _as_int(r[1])
-            lb = _as_int(r[2])
-            pct_a = (100.0 * la / total_a) if total_a > 0 else 0.0
-            pct_b = (100.0 * lb / total_b) if total_b > 0 else 0.0
-            languages_yoy.append(
-                {
-                    "language": generate_quarterly_report.format_lang_label(raw_lang),
-                    "raw_language": raw_lang,
-                    "lines_a": la,
-                    "lines_b": lb,
-                    "net_delta": _as_int(r[3]),
-                    "share_a_pct": round(pct_a, 2),
-                    "share_b_pct": round(pct_b, 2),
-                    "share_delta_pp": round(pct_b - pct_a, 2),
-                }
-            )
-        languages_yoy.sort(key=lambda item: _as_float(item["share_delta_pp"]), reverse=True)
-
-        # 2. Top 3 packages per ecosystem (Sample B) + fastest risers (Sample A -> Sample B)
-        top_packages: list[JsonDict] = []
-        package_movers: list[JsonDict] = []
-        if deps_path.exists():
-            dep_posix = deps_path.as_posix()
-            pkg_rows = cast(
-                list[tuple[object, ...]],
-                conn.execute(
-                    f"""
-                    WITH counts AS (
-                        SELECT ecosystem, package, COUNT(DISTINCT repo_id)::INTEGER AS repos_b
-                        FROM '{dep_posix}'
-                        WHERE snapshot_date BETWEEN '{b_start}' AND '{b_end}'
-                          AND ecosystem IN ('pypi', 'npm', 'cargo', 'go')
-                        GROUP BY ecosystem, package
-                    ),
-                    ranked AS (
-                        SELECT
-                            ecosystem,
-                            package,
-                            repos_b,
-                            ROW_NUMBER() OVER (PARTITION BY ecosystem ORDER BY repos_b DESC, package ASC) AS rn
-                        FROM counts
-                    )
-                    SELECT ecosystem, package, repos_b FROM ranked WHERE rn <= 3
-                    ORDER BY ecosystem, repos_b DESC
-                    """
-                ).fetchall(),
-            )
-            top_packages = [
-                {"ecosystem": _as_str(r[0]), "package": _as_str(r[1]), "repos_b": _as_int(r[2])} for r in pkg_rows
-            ]
-
-            mover_rows = cast(
-                list[tuple[object, ...]],
-                conn.execute(
-                    f"""
-                    WITH a_pkgs AS (
-                        SELECT ecosystem, package, COUNT(DISTINCT repo_id)::INTEGER AS repos_a
-                        FROM '{dep_posix}'
-                        WHERE snapshot_date BETWEEN '{a_start}' AND '{a_end}'
-                        GROUP BY ecosystem, package
-                    ),
-                    b_pkgs AS (
-                        SELECT ecosystem, package, COUNT(DISTINCT repo_id)::INTEGER AS repos_b
-                        FROM '{dep_posix}'
-                        WHERE snapshot_date BETWEEN '{b_start}' AND '{b_end}'
-                        GROUP BY ecosystem, package
-                    )
-                    SELECT
-                        b.ecosystem,
-                        b.package,
-                        COALESCE(a.repos_a, 0) AS repos_a,
-                        b.repos_b,
-                        (b.repos_b - COALESCE(a.repos_a, 0)) AS delta
-                    FROM b_pkgs b
-                    LEFT JOIN a_pkgs a ON b.ecosystem = a.ecosystem AND b.package = a.package
-                    ORDER BY delta DESC, b.repos_b DESC
-                    LIMIT 5
-                    """
-                ).fetchall(),
-            )
-            package_movers = [
-                {
-                    "ecosystem": _as_str(r[0]),
-                    "package": _as_str(r[1]),
-                    "repos_a": _as_int(r[2]),
-                    "repos_b": _as_int(r[3]),
-                    "delta": _as_int(r[4]),
-                }
-                for r in mover_rows
-            ]
-
-        # 3. Bot vs Human commit ratio across the 12 months (Sample A vs Sample B overlay)
-        bot_a: list[float] = []
-        bot_b: list[float] = []
-        theseus_abs: list[JsonDict] = []
-        theseus_rel: list[JsonDict] = []
-        if activity_path.exists():
-            act_posix = activity_path.as_posix()
-            act_rows = cast(
-                list[tuple[object, ...]],
-                conn.execute(
-                    f"""
-                    SELECT
-                        snapshot_date,
-                        ROUND(100.0 * SUM(bot_commits_in_month) / NULLIF(SUM(commits_in_month), 0), 3) AS bot_pct
-                    FROM '{act_posix}'
-                    WHERE snapshot_date BETWEEN '{a_start}' AND '{b_end}'
-                    GROUP BY snapshot_date
-                    ORDER BY snapshot_date
-                    """
-                ).fetchall(),
-            )
-            bot_by_ym = {_as_str(r[0]): _as_float(r[1]) for r in act_rows}
-            bot_a = [bot_by_ym.get(ym, 0.0) for ym in a_months]
-            bot_b = [bot_by_ym.get(ym, 0.0) for ym in b_months]
-
-            abs_rows = cast(
-                list[tuple[object, ...]],
-                conn.execute(
-                    f"""
-                    SELECT
-                        repo_id,
-                        SUM(commits_in_month)::BIGINT AS commits,
-                        SUM(lines_added_in_month + lines_deleted_in_month)::BIGINT AS total_churn
-                    FROM '{act_posix}'
-                    WHERE snapshot_date BETWEEN '{b_start}' AND '{b_end}'
-                      AND is_bulk_event_suspected = FALSE
-                    GROUP BY repo_id
-                    ORDER BY total_churn DESC
-                    LIMIT 5
-                    """
-                ).fetchall(),
-            )
-            theseus_abs = [
-                {"repo_id": _as_str(r[0]), "commits": _as_int(r[1]), "total_churn": _as_int(r[2])} for r in abs_rows
-            ]
-
-            rel_rows = cast(
-                list[tuple[object, ...]],
-                conn.execute(
-                    f"""
-                    WITH start_sizes AS (
-                        SELECT repo_id, SUM(line_count)::BIGINT AS start_lines
-                        FROM '{snap_posix}'
-                        WHERE snapshot_date = (
-                            SELECT MIN(snapshot_date) FROM '{snap_posix}'
-                            WHERE snapshot_date BETWEEN '{b_start}' AND '{b_end}'
-                        )
-                          AND file_category = 'source'
-                        GROUP BY repo_id
-                        HAVING SUM(line_count) >= 1000
-                    ),
-                    churn_b AS (
-                        SELECT
-                            repo_id,
-                            SUM(lines_added_in_month + lines_deleted_in_month)::BIGINT AS total_churn
-                        FROM '{act_posix}'
-                        WHERE snapshot_date BETWEEN '{b_start}' AND '{b_end}'
-                          AND is_bulk_event_suspected = FALSE
-                        GROUP BY repo_id
-                    )
-                    SELECT
-                        c.repo_id,
-                        s.start_lines,
-                        c.total_churn,
-                        ROUND(100.0 * c.total_churn / s.start_lines, 1) AS turnover_pct
-                    FROM churn_b c
-                    JOIN start_sizes s ON c.repo_id = s.repo_id
-                    ORDER BY turnover_pct DESC
-                    LIMIT 5
-                    """
-                ).fetchall(),
-            )
-            theseus_rel = [
-                {
-                    "repo_id": _as_str(r[0]),
-                    "start_lines": _as_int(r[1]),
-                    "total_churn": _as_int(r[2]),
-                    "turnover_pct": _as_float(r[3]),
-                }
-                for r in rel_rows
-            ]
-
-        # 4. 12-month retention by codebase size tier (Sample A vs Sample B)
-        tier_case = (
-            "CASE "
-            "WHEN start_lines < 10000 THEN 'Small (<10k lines)' "
-            "WHEN start_lines < 100000 THEN 'Medium (10k-100k)' "
-            "WHEN start_lines < 1000000 THEN 'Large (100k-1M)' "
-            "ELSE 'Monorepo (>1M)' END"
-        )
-
-        def _retention_for_window(w_start: str, w_end: str, cutoff_author_yr: int) -> dict[str, float]:
-            rows = cast(
-                list[tuple[object, ...]],
-                conn.execute(
-                    f"""
-                    WITH repo_bounds AS (
-                        SELECT
-                            repo_id,
-                            MIN(snapshot_date) AS first_dt,
-                            MAX(snapshot_date) AS last_dt
-                        FROM '{snap_posix}'
-                        WHERE snapshot_date BETWEEN '{w_start}' AND '{w_end}'
-                          AND file_category = 'source'
-                        GROUP BY repo_id
-                        HAVING MIN(snapshot_date) < MAX(snapshot_date)
-                    ),
-                    start_totals AS (
-                        SELECT
-                            s.repo_id,
-                            SUM(s.line_count)::DOUBLE AS start_lines
-                        FROM '{snap_posix}' s
-                        JOIN repo_bounds b ON s.repo_id = b.repo_id AND s.snapshot_date = b.first_dt
-                        WHERE s.file_category = 'source'
-                        GROUP BY s.repo_id
-                        HAVING SUM(s.line_count) > 0
-                    ),
-                    end_kept AS (
-                        SELECT
-                            s.repo_id,
-                            SUM(s.line_count)::DOUBLE AS kept_lines
-                        FROM '{snap_posix}' s
-                        JOIN repo_bounds b ON s.repo_id = b.repo_id AND s.snapshot_date = b.last_dt
-                        WHERE s.file_category = 'source'
-                          AND s.author_year <= {cutoff_author_yr}
-                        GROUP BY s.repo_id
-                    )
-                    SELECT
-                        {tier_case} AS size_tier,
-                        ROUND(
-                            100.0 * LEAST(1.0, SUM(COALESCE(e.kept_lines, 0.0)) / NULLIF(SUM(st.start_lines), 0)),
-                            2
-                        ) AS retention_pct
-                    FROM start_totals st
-                    LEFT JOIN end_kept e ON st.repo_id = e.repo_id
-                    GROUP BY size_tier
-                    """
-                ).fetchall(),
-            )
-            return {_as_str(r[0]): _as_float(r[1]) for r in rows}
-
-        ret_a = _retention_for_window(a_start, a_end, year - 2)
-        ret_b = _retention_for_window(b_start, b_end, year - 1)
-
-        # 5. Head-to-head stack migrations & dependency bloat (Queries 10 & 11)
-        stack_migrations: list[JsonDict] = []
-        dependency_bloat: list[JsonDict] = []
-        if deps_path.exists():
-            mig_rows = cast(
-                list[tuple[object, ...]],
-                conn.execute(
-                    f"""
-                    SELECT
-                        CAST(substr(snapshot_date, 1, 4) AS INTEGER) AS snap_year,
-                        package,
-                        COUNT(DISTINCT repo_id)::BIGINT AS repo_count
-                    FROM '{deps_path.as_posix()}'
-                    WHERE CAST(substr(snapshot_date, 1, 4) AS INTEGER) <= ?
-                      AND package IN (SELECT UNNEST(?))
-                    GROUP BY 1, 2
-                    ORDER BY 1, 2
-                    """,
-                    [year, list(_MIGRATION_PACKAGES)],
-                ).fetchall(),
-            )
-            by_year: dict[int, JsonDict] = {}
-            for r in mig_rows:
-                yr = _as_int(r[0])
-                entry = by_year.setdefault(yr, {"snap_year": yr})
-                entry[_as_str(r[1])] = _as_int(r[2])
-            for yr in sorted(by_year):
-                row_dict = by_year[yr]
-                for pkg in _MIGRATION_PACKAGES:
-                    row_dict.setdefault(pkg, 0)
-                stack_migrations.append(row_dict)
-
-            bloat_rows = cast(
-                list[tuple[object, ...]],
-                conn.execute(
-                    f"""
-                    WITH per_repo_year AS (
-                        SELECT
-                            CAST(substr(snapshot_date, 1, 4) AS INTEGER) AS snap_year,
-                            repo_id,
-                            COUNT(DISTINCT package)::DOUBLE AS unique_packages
-                        FROM '{deps_path.as_posix()}'
-                        WHERE CAST(substr(snapshot_date, 1, 4) AS INTEGER) <= {year}
-                        GROUP BY 1, 2
-                    )
-                    SELECT
-                        snap_year,
-                        COUNT(*)::BIGINT AS repos_with_manifests,
-                        ROUND(AVG(unique_packages), 1) AS avg_packages_per_repo,
-                        ROUND(MEDIAN(unique_packages), 1) AS median_packages_per_repo
-                    FROM per_repo_year
-                    GROUP BY 1
-                    ORDER BY 1
-                    """
-                ).fetchall(),
-            )
-            for r in bloat_rows:
-                dependency_bloat.append(
-                    {
-                        "snap_year": _as_int(r[0]),
-                        "repos_with_manifests": _as_int(r[1]),
-                        "avg_packages_per_repo": _as_float(r[2]),
-                        "median_packages_per_repo": _as_float(r[3]),
-                    }
-                )
-
-    return {
-        "year": year,
-        "a_range": (a_start, a_end),
-        "b_range": (b_start, b_end),
-        "matched_repo_count": len(matched_repos),
-        "languages_yoy": languages_yoy,
-        "top_packages": top_packages,
-        "package_movers": package_movers,
-        "bot_a": bot_a,
-        "bot_b": bot_b,
-        "ret_a": ret_a,
-        "ret_b": ret_b,
-        "theseus_abs": theseus_abs,
-        "theseus_rel": theseus_rel,
-        "stack_migrations": stack_migrations,
-        "dependency_bloat": dependency_bloat,
-    }
+    return warehouse_telemetry.fetch_wrapped_metrics(warehouse_dir, year)
 
 
 def _render_languages_chart(languages_yoy: list[JsonDict], year: int, out_stem: Path) -> None:
@@ -950,7 +369,7 @@ def _render_ecosystem_migrations_chart(
         x_min = min(xs)
         x_max = max(xs)
         tick_years = [y for y in range(x_min, x_max + 1) if y % 4 == 0 or y == x_max]
-        for ax, (panel_title, entries) in zip(flat_axes, panels, strict=True):
+        for ax, (panel_title, entries) in zip(flat_axes, panels, strict=False):
             _ = ax.grid(axis="x", visible=False)
             max_y = 1
             endpoints: list[tuple[float, float, str, str, bool]] = []
@@ -975,6 +394,8 @@ def _render_ecosystem_migrations_chart(
                 min_gap_frac=0.14,
             )
             _ = ax.set_title(panel_title, loc="left", fontsize=9.8, fontweight="bold", color="#1F2937")
+        for extra_ax in flat_axes[len(panels) :]:
+            extra_ax.set_visible(False)
     else:
         for ax in flat_axes:
             _ = ax.text(0.5, 0.5, "No manifest migration data", ha="center", va="center")
@@ -1071,192 +492,8 @@ def _render_dependency_bloat_chart(
     plt.close(fig)
 
 
-_AGENT_LABELS: dict[str, str] = {
-    "claude": "Claude",
-    "copilot": "Copilot",
-    "cursor": "Cursor",
-    "devin": "Devin",
-    "codex": "Codex",
-    "gemini": "Gemini",
-    "other_ai": "Other AI",
-    "aider": "Aider",
-    "review_bots": "Review Bots",
-}
-
-
 def _fetch_ai_commit_metrics(warehouse_dir: Path, year: int) -> JsonDict | None:
-    ai_path = warehouse_dir / "ai_commits.parquet"
-    if not ai_path.exists():
-        return None
-    meta_path = warehouse_dir / "repos_metadata.parquet"
-    ai_posix = ai_path.as_posix()
-    b_start = f"{year - 1}-12"
-    b_end = f"{year}-11"
-    surge_start = f"{year - 1}-01"
-
-    with duckdb.connect() as conn:
-        monthly_rows = cast(
-            list[tuple[object, ...]],
-            conn.execute(
-                f"""
-                SELECT
-                    snapshot_date,
-                    SUM(total_commits)::BIGINT AS total_c,
-                    SUM(ai_commits_in_month)::BIGINT AS ai_c,
-                    SUM(ai_coauthored_commits)::BIGINT AS co_c,
-                    SUM(ai_bot_commits)::BIGINT AS bot_c,
-                    COUNT(DISTINCT CASE WHEN ai_commits_in_month > 0 THEN repo_id END)::INTEGER AS ai_repos,
-                    COUNT(DISTINCT repo_id)::INTEGER AS active_repos
-                FROM '{ai_posix}'
-                WHERE snapshot_date >= '{surge_start}' AND snapshot_date <= '{b_end}'
-                GROUP BY snapshot_date
-                ORDER BY snapshot_date
-                """
-            ).fetchall(),
-        )
-        monthly = [
-            {
-                "ym": _as_str(r[0]),
-                "total": _as_int(r[1]),
-                "ai": _as_int(r[2]),
-                "co_pct": round(100.0 * _as_int(r[3]) / max(_as_int(r[1]), 1), 2),
-                "bot_pct": round(100.0 * _as_int(r[4]) / max(_as_int(r[1]), 1), 2),
-                "ai_pct": round(100.0 * _as_int(r[2]) / max(_as_int(r[1]), 1), 2),
-                "ai_repos": _as_int(r[5]),
-                "active_repos": _as_int(r[6]),
-            }
-            for r in monthly_rows
-        ]
-
-        agent_rows = cast(
-            list[tuple[object, ...]],
-            conn.execute(
-                f"""
-                WITH unpacked AS (
-                    SELECT j.key AS family, CAST(j.value AS BIGINT) AS commits
-                    FROM '{ai_posix}', LATERAL json_each(ai_agent_json) AS j
-                    WHERE ai_commits_in_month > 0
-                )
-                SELECT family, SUM(commits)::BIGINT AS total_c
-                FROM unpacked
-                GROUP BY family
-                ORDER BY total_c DESC
-                """
-            ).fetchall(),
-        )
-        total_agent_c = sum(_as_int(r[1]) for r in agent_rows) or 1
-        agents = [
-            {
-                "family": _AGENT_LABELS.get(_as_str(r[0]), _as_str(r[0])),
-                "commits": _as_int(r[1]),
-                "share_pct": round(100.0 * _as_int(r[1]) / total_agent_c, 2),
-            }
-            for r in agent_rows
-            if _as_int(r[1]) > 0
-        ]
-
-        hygiene_rows = cast(
-            list[tuple[object, ...]],
-            conn.execute(
-                f"""
-                WITH bucketed AS (
-                    SELECT *,
-                        CASE
-                            WHEN ai_commits_in_month = 0 THEN 'Zero-AI (0%)'
-                            WHEN 100.0 * ai_commits_in_month / NULLIF(total_commits, 0) < 10.0 THEN 'Low-AI (<10%)'
-                            ELSE 'High-AI (>=10%)'
-                        END AS tier
-                    FROM '{ai_posix}'
-                    WHERE snapshot_date >= '2023-01' AND total_commits > 0
-                )
-                SELECT
-                    tier,
-                    ROUND(100.0 * SUM(burst_commits_in_month) / NULLIF(SUM(total_commits), 0), 2) AS burst_pct,
-                    ROUND(100.0 * SUM(conventional_commits_in_month) / NULLIF(SUM(total_commits), 0), 2) AS conv_pct,
-                    ROUND(100.0 * SUM(weekend_commits_in_month) / NULLIF(SUM(total_commits), 0), 2) AS wknd_pct,
-                    ROUND(100.0 * SUM(revert_commits_in_month) / NULLIF(SUM(total_commits), 0), 2) AS rev_pct,
-                    ROUND(SUM(avg_commit_msg_chars * total_commits) / NULLIF(SUM(total_commits), 0), 1) AS msg_chars
-                FROM bucketed
-                GROUP BY tier
-                """
-            ).fetchall(),
-        )
-        hygiene = {
-            _as_str(r[0]): {
-                "burst_pct": _as_float(r[1]),
-                "conv_pct": _as_float(r[2]),
-                "wknd_pct": _as_float(r[3]),
-                "rev_pct": _as_float(r[4]),
-                "msg_chars": _as_float(r[5]),
-            }
-            for r in hygiene_rows
-        }
-
-        lang_era: list[JsonDict] = []
-        lang_year: list[JsonDict] = []
-        if meta_path.exists():
-            meta_posix = meta_path.as_posix()
-            le_rows = cast(
-                list[tuple[object, ...]],
-                conn.execute(
-                    f"""
-                    SELECT
-                        m.stratum_language,
-                        m.era_cohort,
-                        ROUND(100.0 * SUM(a.ai_commits_in_month) / NULLIF(SUM(a.total_commits), 0), 2) AS ai_pct
-                    FROM '{ai_posix}' a
-                    JOIN '{meta_posix}' m ON a.repo_id = m.repo_id
-                    WHERE a.snapshot_date >= '2023-01' AND m.era_cohort IN ('pre_2018', '2023_2026')
-                    GROUP BY m.stratum_language, m.era_cohort
-                    """
-                ).fetchall(),
-            )
-            by_stratum: dict[str, dict[str, float]] = {}
-            for r in le_rows:
-                by_stratum.setdefault(_as_str(r[0]), {})[_as_str(r[1])] = _as_float(r[2])
-            for lang, vals in sorted(by_stratum.items(), key=lambda kv: kv[1].get("2023_2026", 0.0)):
-                lang_era.append(
-                    {
-                        "language": generate_quarterly_report.format_lang_label(lang),
-                        "pre_2018": vals.get("pre_2018", 0.0),
-                        "era_2023": vals.get("2023_2026", 0.0),
-                    }
-                )
-
-            ly_rows = cast(
-                list[tuple[object, ...]],
-                conn.execute(
-                    f"""
-                    SELECT
-                        m.stratum_language,
-                        SUM(a.ai_commits_in_month)::BIGINT AS ai_c,
-                        SUM(a.total_commits)::BIGINT AS total_c,
-                        ROUND(100.0 * SUM(a.ai_commits_in_month) / NULLIF(SUM(a.total_commits), 0), 2) AS ai_pct
-                    FROM '{ai_posix}' a
-                    JOIN '{meta_posix}' m ON a.repo_id = m.repo_id
-                    WHERE a.snapshot_date >= '{b_start}' AND a.snapshot_date <= '{b_end}'
-                    GROUP BY m.stratum_language
-                    ORDER BY ai_c DESC
-                    """
-                ).fetchall(),
-            )
-            for r in ly_rows:
-                lang_year.append(
-                    {
-                        "language": generate_quarterly_report.format_lang_label(_as_str(r[0])),
-                        "ai_commits": _as_int(r[1]),
-                        "total_commits": _as_int(r[2]),
-                        "ai_pct": _as_float(r[3]),
-                    }
-                )
-
-    return {
-        "monthly": monthly,
-        "agents": agents,
-        "hygiene": hygiene,
-        "lang_era": lang_era,
-        "lang_year": lang_year,
-    }
+    return warehouse_telemetry.fetch_ai_commit_metrics(warehouse_dir, year)
 
 
 def _render_ai_adoption_chart(monthly: list[JsonDict], year: int, out_stem: Path) -> None:
@@ -1837,6 +1074,8 @@ def generate_annual_report(
     bot_b = cast(list[float], metrics["bot_b"])
     ret_a = cast(dict[str, float], metrics["ret_a"])
     ret_b = cast(dict[str, float], metrics["ret_b"])
+    ret_counts_a = cast(dict[str, int], metrics["ret_counts_a"])
+    ret_counts_b = cast(dict[str, int], metrics["ret_counts_b"])
     stack_migrations = cast(list[JsonDict], metrics["stack_migrations"])
     dependency_bloat = cast(list[JsonDict], metrics["dependency_bloat"])
 
@@ -1958,9 +1197,30 @@ def generate_annual_report(
 
     ret_rows = []
     for tier in SIZE_TIER_ORDER:
+        na = ret_counts_a.get(tier, 0)
+        nb = ret_counts_b.get(tier, 0)
         va = f"{ret_a[tier]:.1f}%" if tier in ret_a else "N/A"
         vb = f"{ret_b[tier]:.1f}%" if tier in ret_b else "N/A"
-        ret_rows.append(f"| {tier} | {va} | {vb} |")
+        ret_rows.append(f"| {tier} | {na} | {va} | {nb} | {vb} |")
+
+    def _effect_magnitude_label(effect_label: object, val: float) -> str:
+        abs_v = abs(val)
+        label_s = _as_str(effect_label)
+        if "Cliff" in label_s:
+            if abs_v < 0.147:
+                return "negligible"
+            if abs_v < 0.33:
+                return "small"
+            if abs_v < 0.474:
+                return "medium"
+            return "large"
+        if abs_v < 0.10:
+            return "negligible"
+        if abs_v < 0.30:
+            return "small"
+        if abs_v < 0.50:
+            return "medium"
+        return "large"
 
     hyp_qa_lines: list[str] = []
     for h in cast(list[JsonDict], hyp_res.get("hypotheses") or []):
@@ -1979,13 +1239,20 @@ def generate_annual_report(
                 + "can be statistically significant even when tied zeros leave the median delta at 0.0000)"
             )
         if verdict == "Supported":
-            capsule = (
-                f"Yes, the {h['n_a']:,} vs. {h['n_b']:,} cohort comparison shows a real difference "
-                + f"(effect {eff_val:+.3f}, adjusted p {padj_expr}) that is unlikely to be random chance."
-                if eff_val is not None
-                else "Yes, the data shows a statistically real difference beyond random chance."
-            )
-            check_label = "Supported"
+            mag = _effect_magnitude_label(h.get("effect_label"), eff_val) if eff_val is not None else "unknown"
+            if eff_val is None:
+                capsule = "Yes, the data shows a statistically real difference beyond random chance."
+            elif mag == "negligible":
+                capsule = (
+                    f"Yes, statistically detectable across {h['n_a']:,} vs. {h['n_b']:,} samples "
+                    + f"(adjusted p {padj_expr}), though the practical effect size is negligible ({eff_val:+.3f})."
+                )
+            else:
+                capsule = (
+                    f"Yes, the {h['n_a']:,} vs. {h['n_b']:,} cohort comparison shows a {mag} difference "
+                    + f"(effect {eff_val:+.3f}, adjusted p {padj_expr}) that is unlikely to be random chance."
+                )
+            check_label = f"Supported ({mag} effect)" if eff_val is not None else "Supported"
         elif verdict == "Null Retained":
             capsule = (
                 f"No, across {h['n_a']:,} vs. {h['n_b']:,} samples (effect {eff_val:+.3f}, adjusted p {padj_expr}), "
@@ -1999,7 +1266,6 @@ def generate_annual_report(
             check_label = "Insufficient Data"
         sidenote = (
             f'{{% sidenote "{hid}-method" %}}'
-            + f"Result: {check_label}. "
             + f"Null hypothesis ($H_0$): {h['null_hypothesis']} "
             + "Alternative hypothesis ($H_1$): A statistically significant difference exists. "
             + f"Method: {h['test']} at matched cohort age $t = 12$ months "

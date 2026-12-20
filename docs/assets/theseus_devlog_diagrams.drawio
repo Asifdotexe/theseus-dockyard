@@ -1,0 +1,169 @@
+<mxfile host="app.diagrams.net" modified="2026-12-19T17:05:00.000Z" agent="Antigravity" version="24.0.0" type="device">
+  <diagram id="two-git-paths" name="1. Two Git Paths">
+    <mxGraphModel dx="1100" dy="700" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1100" pageHeight="620" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="t1-title" value="Two ways to read Git without melting the runner" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontSize=18;fontStyle=1;fontColor=#111827;" vertex="1" parent="1">
+          <mxGeometry x="40" y="20" width="680" height="30" as="geometry" />
+        </mxCell>
+
+        <!-- Path A -->
+        <mxCell id="pa-box" value="Path A: Reading old code (git blame)" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#F9FAFB;strokeColor=#9CA3AF;strokeWidth=1.5;verticalAlign=top;fontSize=14;fontStyle=1;fontColor=#1F2937;spacingTop=10;" vertex="1" parent="1">
+          <mxGeometry x="40" y="70" width="440" height="450" as="geometry" />
+        </mxCell>
+        <mxCell id="pa-1" value="Download full repo history (--bare)&#xa;No working files, ~40% smaller on disk" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#DBEAFE;strokeColor=#3B82F6;strokeWidth=1.5;fontSize=12;fontColor=#1E3A8A;" vertex="1" parent="1">
+          <mxGeometry x="85" y="120" width="350" height="58" as="geometry" />
+        </mxCell>
+        <mxCell id="pa-2" value="Walk month by month&#xa;Check which year each surviving line came from" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#FEF3C7;strokeColor=#D97706;strokeWidth=1.5;fontSize=12;fontColor=#78350F;" vertex="1" parent="1">
+          <mxGeometry x="85" y="215" width="350" height="58" as="geometry" />
+        </mxCell>
+        <mxCell id="pa-fail" value="Why &quot;skip files&quot; failed here:&#xa;Git had to fetch old files one by one over the network&#xa;(10-50x slower; GitHub was not amused)" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#FEE2E2;strokeColor=#EF4444;strokeWidth=1.5;dashed=1;fontSize=11;fontColor=#991B1B;" vertex="1" parent="1">
+          <mxGeometry x="85" y="310" width="350" height="68" as="geometry" />
+        </mxCell>
+        <mxCell id="pa-3" value="Save each month's progress + delete clone&#xa;Keeps disk clean" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#DCFCE7;strokeColor=#22C55E;strokeWidth=1.5;fontSize=12;fontColor=#14532D;" vertex="1" parent="1">
+          <mxGeometry x="85" y="415" width="350" height="58" as="geometry" />
+        </mxCell>
+        <mxCell id="pa-e1" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#4B5563;strokeWidth=1.5;endArrow=classic;" edge="1" parent="1" source="pa-1" target="pa-2">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="pa-e2" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#4B5563;strokeWidth=1.5;endArrow=classic;" edge="1" parent="1" source="pa-2" target="pa-fail">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="pa-e3" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#4B5563;strokeWidth=1.5;endArrow=classic;" edge="1" parent="1" source="pa-fail" target="pa-3">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <!-- Path B -->
+        <mxCell id="pb-box" value="Path B: Counting AI commits (headers only)" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=#F9FAFB;strokeColor=#9CA3AF;strokeWidth=1.5;verticalAlign=top;fontSize=14;fontStyle=1;fontColor=#1F2937;spacingTop=10;" vertex="1" parent="1">
+          <mxGeometry x="540" y="70" width="440" height="450" as="geometry" />
+        </mxCell>
+        <mxCell id="pb-1" value="Download commit messages only&#xa;(--filter=blob:none, zero code files)" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#DBEAFE;strokeColor=#3B82F6;strokeWidth=1.5;fontSize=12;fontColor=#1E3A8A;" vertex="1" parent="1">
+          <mxGeometry x="585" y="120" width="350" height="58" as="geometry" />
+        </mxCell>
+        <mxCell id="pb-2" value="Scan commit headers only&#xa;No file trees, no code, no git blame" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#FEF3C7;strokeColor=#D97706;strokeWidth=1.5;fontSize=12;fontColor=#78350F;" vertex="1" parent="1">
+          <mxGeometry x="585" y="215" width="350" height="58" as="geometry" />
+        </mxCell>
+        <mxCell id="pb-win" value="Like skimming a book's table of contents&#xa;without downloading a single page&#xa;(1,855 repos in one pass)" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#F3E8FF;strokeColor=#A855F7;strokeWidth=1.5;dashed=1;fontSize=11;fontColor=#581C87;" vertex="1" parent="1">
+          <mxGeometry x="585" y="310" width="350" height="68" as="geometry" />
+        </mxCell>
+        <mxCell id="pb-3" value="299k AI commits found out of 10.7M&#xa;Saved to ai_commits.parquet" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#DCFCE7;strokeColor=#22C55E;strokeWidth=1.5;fontSize=12;fontColor=#14532D;" vertex="1" parent="1">
+          <mxGeometry x="585" y="415" width="350" height="58" as="geometry" />
+        </mxCell>
+        <mxCell id="pb-e1" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#4B5563;strokeWidth=1.5;endArrow=classic;" edge="1" parent="1" source="pb-1" target="pb-2">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="pb-e2" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#4B5563;strokeWidth=1.5;endArrow=classic;" edge="1" parent="1" source="pb-2" target="pb-win">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="pb-e3" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#4B5563;strokeWidth=1.5;endArrow=classic;" edge="1" parent="1" source="pb-win" target="pb-3">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+
+  <diagram id="timeout-tuning" name="2. Timeout &amp; CPU Tuning">
+    <mxGraphModel dx="1100" dy="550" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1100" pageHeight="460" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="t2-title" value="Why my GitHub Actions runners kept timing out (and how I tuned them)" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontSize=18;fontStyle=1;fontColor=#111827;" vertex="1" parent="1">
+          <mxGeometry x="40" y="20" width="760" height="30" as="geometry" />
+        </mxCell>
+
+        <mxCell id="s1-head" value="v1: 15 min timeout (900s)" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#FEE2E2;strokeColor=#EF4444;strokeWidth=1.5;fontSize=13;fontStyle=1;fontColor=#991B1B;" vertex="1" parent="1">
+          <mxGeometry x="40" y="80" width="280" height="50" as="geometry" />
+        </mxCell>
+        <mxCell id="s1-body" value="4 repos at once x 2 threads&#xa;&#xa;4 jobs fighting over 2 CPU cores.&#xa;Small repos flew; giant repos choked." style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#F9FAFB;strokeColor=#D1D5DB;strokeWidth=1.5;fontSize=12;fontColor=#374151;" vertex="1" parent="1">
+          <mxGeometry x="40" y="155" width="280" height="120" as="geometry" />
+        </mxCell>
+
+        <mxCell id="s2-head" value="v2: 40 min timeout (2400s)" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#FEF3C7;strokeColor=#D97706;strokeWidth=1.5;fontSize=13;fontStyle=1;fontColor=#78350F;" vertex="1" parent="1">
+          <mxGeometry x="380" y="80" width="280" height="50" as="geometry" />
+        </mxCell>
+        <mxCell id="s2-body" value="1 repo at a time x 4 threads&#xa;&#xa;Give one repo the whole CPU.&#xa;Save progress every month so timeouts&#xa;stop throwing away hours of work." style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#F9FAFB;strokeColor=#D1D5DB;strokeWidth=1.5;fontSize=12;fontColor=#374151;" vertex="1" parent="1">
+          <mxGeometry x="380" y="155" width="280" height="120" as="geometry" />
+        </mxCell>
+
+        <mxCell id="s3-head" value="v3: 60 min (3600s) + 5h45m cap" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#DCFCE7;strokeColor=#22C55E;strokeWidth=1.5;fontSize=13;fontStyle=1;fontColor=#14532D;" vertex="1" parent="1">
+          <mxGeometry x="720" y="80" width="300" height="50" as="geometry" />
+        </mxCell>
+        <mxCell id="s3-body" value="Built for 2,000-repo scale&#xa;&#xa;Save and exit politely at 5h45m&#xa;before GitHub hard-kills the runner at 6h." style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#F9FAFB;strokeColor=#D1D5DB;strokeWidth=1.5;fontSize=12;fontColor=#374151;" vertex="1" parent="1">
+          <mxGeometry x="720" y="155" width="300" height="120" as="geometry" />
+        </mxCell>
+
+        <mxCell id="s-e1" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#4B5563;strokeWidth=2;endArrow=classic;" edge="1" parent="1" source="s1-head" target="s2-head">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="s-e2" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#4B5563;strokeWidth=2;endArrow=classic;" edge="1" parent="1" source="s2-head" target="s3-head">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="s1-v" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#9CA3AF;strokeWidth=1.5;endArrow=classic;" edge="1" parent="1" source="s1-head" target="s1-body">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="s2-v" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#9CA3AF;strokeWidth=1.5;endArrow=classic;" edge="1" parent="1" source="s2-head" target="s2-body">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="s3-v" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#9CA3AF;strokeWidth=1.5;endArrow=classic;" edge="1" parent="1" source="s3-head" target="s3-body">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+
+  <diagram id="release-pipeline" name="3. Release &amp; Template Pipeline">
+    <mxGraphModel dx="1100" dy="600" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1100" pageHeight="520" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="t3-title" value="From raw data to published report (without Windows breaking)" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontSize=18;fontStyle=1;fontColor=#111827;" vertex="1" parent="1">
+          <mxGeometry x="40" y="20" width="760" height="30" as="geometry" />
+        </mxCell>
+
+        <mxCell id="wh" value="Parquet Warehouse&#xa;(20.3M rows across 5 tables)" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#DBEAFE;strokeColor=#3B82F6;strokeWidth=2;fontSize=13;fontStyle=1;fontColor=#1E3A8A;" vertex="1" parent="1">
+          <mxGeometry x="40" y="200" width="240" height="75" as="geometry" />
+        </mxCell>
+
+        <mxCell id="bs" value="Lock the repo list (base_sample.json)&#xa;1,858 fixed repos so trends stay apples-to-apples" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#FEF3C7;strokeColor=#D97706;strokeWidth=1.5;fontSize=12;fontColor=#78350F;" vertex="1" parent="1">
+          <mxGeometry x="350" y="90" width="300" height="65" as="geometry" />
+        </mxCell>
+        <mxCell id="tpl" value="Plug numbers into .md templates + 15 charts&#xa;No more editing blog prose inside Python" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#F3E8FF;strokeColor=#A855F7;strokeWidth=1.5;fontSize=12;fontColor=#581C87;" vertex="1" parent="1">
+          <mxGeometry x="710" y="90" width="300" height="65" as="geometry" />
+        </mxCell>
+        <mxCell id="rep" value="2026 Wrapped &amp; Quarterly Reports&#xa;sayyedasif.com" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#DCFCE7;strokeColor=#22C55E;strokeWidth=1.5;fontSize=12;fontStyle=1;fontColor=#14532D;" vertex="1" parent="1">
+          <mxGeometry x="710" y="195" width="300" height="60" as="geometry" />
+        </mxCell>
+
+        <mxCell id="ci" value="GitHub Actions (Ubuntu Runner)&#xa;Because my laptop kept dropping 26 MB uploads" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#F9FAFB;strokeColor=#6B7280;strokeWidth=1.5;fontSize=12;fontColor=#1F2937;" vertex="1" parent="1">
+          <mxGeometry x="350" y="310" width="300" height="65" as="geometry" />
+        </mxCell>
+        <mxCell id="zen" value="1. Mint permanent Zenodo DOI&#xa;(10.5281/zenodo.25393776)" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#DCFCE7;strokeColor=#22C55E;strokeWidth=1.5;fontSize=12;fontColor=#14532D;" vertex="1" parent="1">
+          <mxGeometry x="710" y="295" width="300" height="55" as="geometry" />
+        </mxCell>
+        <mxCell id="hf" value="2. Sync Hugging Face + DOI&#xa;(AsifSayyed/theseus-warehouse)" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#DCFCE7;strokeColor=#22C55E;strokeWidth=1.5;fontSize=12;fontColor=#14532D;" vertex="1" parent="1">
+          <mxGeometry x="710" y="380" width="300" height="55" as="geometry" />
+        </mxCell>
+
+        <mxCell id="p-e1" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#4B5563;strokeWidth=1.5;endArrow=classic;" edge="1" parent="1" source="wh" target="bs">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p-e2" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#4B5563;strokeWidth=1.5;endArrow=classic;" edge="1" parent="1" source="bs" target="tpl">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p-e3" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#4B5563;strokeWidth=1.5;endArrow=classic;" edge="1" parent="1" source="tpl" target="rep">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p-e4" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#4B5563;strokeWidth=1.5;endArrow=classic;" edge="1" parent="1" source="wh" target="ci">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p-e5" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#4B5563;strokeWidth=1.5;endArrow=classic;" edge="1" parent="1" source="ci" target="zen">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p-e6" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#4B5563;strokeWidth=1.5;endArrow=classic;" edge="1" parent="1" source="zen" target="hf">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>
