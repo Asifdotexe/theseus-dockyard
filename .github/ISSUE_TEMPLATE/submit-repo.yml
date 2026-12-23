@@ -7,6 +7,7 @@ body:
     id: repo_url
     attributes:
       label: GitHub Repository URL
+      description: Must be a full public GitHub URL (e.g. https://github.com/owner/repo)
       placeholder: https://github.com/owner/repo
     validations:
       required: true
@@ -15,3 +16,12 @@ body:
     attributes:
       label: Why should this repo be included?
       description: Optional context (notable rewrites, longevity, ecosystem interest).
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Quick checks
+      options:
+        - label: This is a public GitHub repository
+          required: true
+        - label: I checked that it isn't already in the index
+          required: true
