@@ -23,3 +23,10 @@ def test_all_workflows_avoid_sha1_actions_checkout() -> None:
 
     assert not offenders, f"SHA-1 actions/checkout found in: {offenders}"
     assert not missing_clone, f"Expected SHA-256 git clone checkout in: {missing_clone}"
+
+
+def test_ingest_workflow_is_fault_tolerant_on_partial_batch_failure() -> None:
+    """Delta blame must tolerate single-repo failures while halting if zero repos complete."""
+    text = (WORKFLOWS_DIR / "ingest_repo_requests.yml").read_text(encoding="utf-8")
+    assert "--timeout-sec 3600 || true" in text
+    assert "0 repositories completed in delta blame batch" in text
