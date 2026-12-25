@@ -3,12 +3,14 @@ description: Suggest a public GitHub repository for The Theseus Index
 title: "Repo Request: owner/repo"
 labels: ["repo-request"]
 body:
-  - type: input
+  - type: textarea
     id: repo_url
     attributes:
-      label: GitHub Repository URL
-      description: Must be a full public GitHub URL (e.g. https://github.com/owner/repo)
-      placeholder: https://github.com/owner/repo
+      label: GitHub Repository URL(s)
+      description: Paste one public GitHub URL, or a newline/comma-separated list (`https://github.com/owner/repo` or `owner/repo`). Lines starting with `#` are ignored.
+      placeholder: |
+        https://github.com/owner/repo
+        owner/another-repo
     validations:
       required: true
   - type: textarea

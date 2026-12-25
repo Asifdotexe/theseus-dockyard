@@ -29,6 +29,7 @@ from scripts.build_corpus import _as_dict, _as_int, _as_list, _as_str
 GITHUB_API_BASE = "https://api.github.com"
 GITHUB_GRAPHQL_URL = "https://api.github.com/graphql"
 BATCH_SIZE = 50
+MAX_GITHUB_BODY_CHARS = 60_000
 STAGED_LABEL = "staged-repo-requests"
 REQUEST_LABEL = "repo-request"
 
@@ -37,13 +38,24 @@ REQUEST_EXCLUDED_TOPICS = build_corpus.EXCLUDED_TOPICS | frozenset(
 )
 
 REPO_URL_PATTERN = re.compile(
-    r"https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?(?:/?(?:[?#\s]|$))",
+    r"^https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?(?:[?#].*)?$",
     re.IGNORECASE,
 )
+REPO_SHORTHAND_PATTERN = re.compile(r"^([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?$")
 
 JsonDict = dict[str, object]
 GraphQLBatchFn = Callable[[str, str], JsonDict]
 RestRequestFn = Callable[[str, str, str, JsonDict | None], object]
+
+
+@dataclass(frozen=True)
+class ParsedCandidate:
+    """Single parsed repository token extracted from a ``repo-request`` issue."""
+
+    issue_number: int
+    author_login: str
+    raw_input: str
+    target: tuple[str, str] | None
 
 
 @dataclass(frozen=True)
@@ -76,18 +88,95 @@ class AcceptedCandidate:
     record: JsonDict
 
 
-def parse_repo_from_issue_body(body: str) -> tuple[str, str] | None:
-    """Extract ``(owner, name)`` from a GitHub repository URL in an issue body.
-
-    :param body: Raw Markdown body of a ``repo-request`` GitHub issue.
-    """
-    match = REPO_URL_PATTERN.search(body or "")
+def _parse_repo_token(token: str) -> tuple[str, str] | None:
+    cleaned = token.strip().strip("<>").strip("`")
+    if not cleaned:
+        return None
+    match = REPO_URL_PATTERN.match(cleaned) or REPO_SHORTHAND_PATTERN.match(cleaned)
     if not match:
         return None
     owner, name = match.group(1).strip(), match.group(2).strip()
     if not owner or not name or owner in {".", ".."} or name in {".", ".."}:
         return None
     return owner, name
+
+
+def _extract_repo_section(body: str) -> str:
+    """Extract the ``GitHub Repository URL(s)`` form section when present, else return full body."""
+    lines = (body or "").splitlines()
+    captured: list[str] = []
+    in_section = False
+    found_heading = False
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("### "):
+            heading = stripped[4:].strip().lower()
+            if heading.startswith("github repository url"):
+                in_section = True
+                found_heading = True
+                continue
+            if in_section:
+                break
+        elif in_section:
+            captured.append(line)
+    return "\n".join(captured) if found_heading else (body or "")
+
+
+def parse_repo_from_issue_body(body: str) -> tuple[str, str] | None:
+    """Extract the first ``(owner, name)`` from a GitHub repository URL or shorthand in an issue body.
+
+    :param body: Raw Markdown body of a ``repo-request`` GitHub issue.
+    """
+    candidates = extract_candidates_from_body(body)
+    for raw_input in candidates:
+        parsed = _parse_repo_token(raw_input)
+        if parsed is not None:
+            return parsed
+    return None
+
+
+def extract_candidates_from_body(body: str) -> list[str]:
+    """Extract all non-comment repository tokens from an issue body.
+
+    :param body: Raw Markdown body of a ``repo-request`` GitHub issue.
+    """
+    section = _extract_repo_section(body)
+    tokens: list[str] = []
+    for raw_line in section.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        for part in line.split(","):
+            token = part.strip()
+            if token and not token.startswith("#"):
+                tokens.append(token)
+    return tokens
+
+
+def extract_candidates_from_issue(issue: RepoRequestIssue) -> list[ParsedCandidate]:
+    """Extract all ``ParsedCandidate`` entries from a ``repo-request`` issue.
+
+    :param issue: Open ``repo-request`` GitHub issue.
+    """
+    raw_tokens = extract_candidates_from_body(issue.body)
+    if not raw_tokens:
+        return [
+            ParsedCandidate(
+                issue_number=issue.number,
+                author_login=issue.author_login,
+                raw_input=issue.title,
+                target=None,
+            )
+        ]
+    return [
+        ParsedCandidate(
+            issue_number=issue.number,
+            author_login=issue.author_login,
+            raw_input=token,
+            target=_parse_repo_token(token),
+        )
+        for token in raw_tokens
+    ]
 
 
 def _default_rest_request(method: str, url: str, token: str, payload: JsonDict | None = None) -> object:
@@ -342,22 +431,22 @@ def validate_repo_requests(
     :param github_token: GitHub token for GraphQL API authentication.
     :param graphql_fn: Callable executing GraphQL queries (injectable for testing).
     """
-    parsed_items: list[tuple[RepoRequestIssue, tuple[str, str]]] = []
+    parsed_items: list[tuple[ParsedCandidate, tuple[str, str]]] = []
     rejected: list[RejectedCandidate] = []
 
     for issue in issues:
-        parsed = parse_repo_from_issue_body(issue.body)
-        if parsed is None:
-            rejected.append(
-                RejectedCandidate(
-                    issue_number=issue.number,
-                    author_login=issue.author_login,
-                    raw_input=issue.title,
-                    reason="invalid or missing GitHub repository URL",
+        for candidate in extract_candidates_from_issue(issue):
+            if candidate.target is None:
+                rejected.append(
+                    RejectedCandidate(
+                        issue_number=candidate.issue_number,
+                        author_login=candidate.author_login,
+                        raw_input=candidate.raw_input,
+                        reason="invalid or missing GitHub repository URL",
+                    )
                 )
-            )
-            continue
-        parsed_items.append((issue, parsed))
+                continue
+            parsed_items.append((candidate, candidate.target))
 
     collected_at = datetime.now(timezone.utc).isoformat()
     accepted: list[AcceptedCandidate] = []
@@ -370,15 +459,15 @@ def validate_repo_requests(
         data = graphql_fn(github_token, query)
         api_points += _as_int(_as_dict(data.get("rateLimit")).get("cost"), 1)
 
-        for idx, (issue, (owner, name)) in enumerate(chunk):
+        for idx, (candidate, (owner, name)) in enumerate(chunk):
             raw_node = data.get(f"r{idx}")
             node = _as_dict(raw_node) if isinstance(raw_node, dict) else None
             rejection = classify_rejection_reason(node)
             if rejection is not None:
                 rejected.append(
                     RejectedCandidate(
-                        issue_number=issue.number,
-                        author_login=issue.author_login,
+                        issue_number=candidate.issue_number,
+                        author_login=candidate.author_login,
                         raw_input=f"{owner}/{name}",
                         reason=rejection,
                     )
@@ -396,8 +485,8 @@ def validate_repo_requests(
             if dup_reason is not None:
                 rejected.append(
                     RejectedCandidate(
-                        issue_number=issue.number,
-                        author_login=issue.author_login,
+                        issue_number=candidate.issue_number,
+                        author_login=candidate.author_login,
                         raw_input=canonical_id,
                         reason=dup_reason,
                     )
@@ -408,8 +497,8 @@ def validate_repo_requests(
             record = build_corpus.normalize_repo_record(node, assign_stratum(node), collected_at)
             accepted.append(
                 AcceptedCandidate(
-                    issue_number=issue.number,
-                    author_login=issue.author_login,
+                    issue_number=candidate.issue_number,
+                    author_login=candidate.author_login,
                     record=record,
                 )
             )
@@ -527,7 +616,11 @@ def render_staged_issue_body(
     else:
         lines.append("_No repositories rejected in this cycle._")
 
-    return "\n".join(lines) + "\n"
+    body = "\n".join(lines) + "\n"
+    if len(body) <= MAX_GITHUB_BODY_CHARS:
+        return body
+    suffix = "\n\n_Output truncated to stay within GitHub issue body limit._\n"
+    return body[: MAX_GITHUB_BODY_CHARS - len(suffix)].rstrip() + suffix
 
 
 def verify_staging_invariants(
@@ -538,7 +631,7 @@ def verify_staging_invariants(
     total_sample_path: Path,
     delta_manifest_path: Path,
 ) -> None:
-    """Assert 100% issue accounting and zero base-sample overlap before closing issues.
+    """Assert 100% candidate accounting and zero base-sample overlap before closing issues.
 
     :param fetched_issues: All open ``repo-request`` issues fetched in this run.
     :param accepted: Accepted repository candidates.
@@ -547,14 +640,15 @@ def verify_staging_invariants(
     :param total_sample_path: Path to ``samples/total_sample.json``.
     :param delta_manifest_path: Path to ``warehouse/delta_corpus_manifest.json``.
     """
-    fetched_nums = {i.number for i in fetched_issues}
-    accepted_nums = {c.issue_number for c in accepted}
-    rejected_nums = {r.issue_number for r in rejected}
-    if accepted_nums & rejected_nums:
-        raise AssertionError(f"Issue(s) in both accepted and rejected: {sorted(accepted_nums & rejected_nums)}")
-    if (accepted_nums | rejected_nums) != fetched_nums:
-        missing = sorted(fetched_nums - (accepted_nums | rejected_nums))
-        raise AssertionError(f"Unaccounted repo-request issue(s): {missing}")
+    expected_counts = {issue.number: len(extract_candidates_from_issue(issue)) for issue in fetched_issues}
+    actual_counts: dict[int, int] = {}
+    for c in accepted:
+        actual_counts[c.issue_number] = actual_counts.get(c.issue_number, 0) + 1
+    for r in rejected:
+        actual_counts[r.issue_number] = actual_counts.get(r.issue_number, 0) + 1
+
+    if actual_counts != expected_counts:
+        raise AssertionError(f"Unaccounted repo-request candidates: expected={expected_counts}, actual={actual_counts}")
 
     base_ids, _ = freeze_base_sample.load_base_sample_ids(base_sample_path)
     base_lower = {rid.lower() for rid in base_ids}
@@ -618,22 +712,30 @@ def close_processed_issues(
     :param rejected: Rejected repository candidates.
     :param rest_fn: Callable executing REST requests (injectable for testing).
     """
-    closures = [
-        (
-            c.issue_number,
-            f"Accepted and staged in #{staged_issue_number} (`{_as_str(c.record.get('repo_id'))}`). Closing request.",
-            "completed",
-        )
-        for c in accepted
-    ] + [
-        (
-            r.issue_number,
-            f"Rejected in #{staged_issue_number} (`{r.raw_input}`): {r.reason}. Closing request.",
-            "not_planned",
-        )
-        for r in rejected
-    ]
-    for issue_number, comment, state_reason in closures:
+    by_issue: dict[int, tuple[list[AcceptedCandidate], list[RejectedCandidate]]] = {}
+    for c in accepted:
+        by_issue.setdefault(c.issue_number, ([], []))[0].append(c)
+    for r in rejected:
+        by_issue.setdefault(r.issue_number, ([], []))[1].append(r)
+
+    for issue_number, (acc_list, rej_list) in sorted(by_issue.items()):
+        if len(acc_list) == 1 and not rej_list:
+            rid = _as_str(acc_list[0].record.get("repo_id"))
+            comment = f"Accepted and staged in #{staged_issue_number} (`{rid}`). Closing request."
+            state_reason = "completed"
+        elif len(rej_list) == 1 and not acc_list:
+            comment = (
+                f"Rejected in #{staged_issue_number} (`{rej_list[0].raw_input}`): "
+                f"{rej_list[0].reason}. Closing request."
+            )
+            state_reason = "not_planned"
+        else:
+            comment = (
+                f"Processed bulk request in #{staged_issue_number}: "
+                f"{len(acc_list)} accepted, {len(rej_list)} rejected. Closing request."
+            )
+            state_reason = "completed" if acc_list else "not_planned"
+
         _ = rest_fn(
             "POST",
             f"{GITHUB_API_BASE}/repos/{repo_slug}/issues/{issue_number}/comments",

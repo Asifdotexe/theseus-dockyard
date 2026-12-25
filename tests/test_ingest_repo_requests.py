@@ -217,3 +217,93 @@ def test_upsert_staged_issue_and_close_processed_issues() -> None:
         m == "PATCH" and u.endswith("/issues/13") and p == {"state": "closed", "state_reason": "not_planned"}
         for m, u, p in calls
     )
+
+
+def test_bulk_issue_parsing_chunking_mixed_invariants_and_closure(tmp_path: Path) -> None:
+    bulk_body = """### GitHub Repository URL(s)
+
+# comment line ignored
+https://github.com/org/bulk-a, org/bulk-b
+org/bulk-a
+https://github.com/org/bulk-priv
+bad-token
+
+### Why should this repo be included?
+Because bulk.
+"""
+    issue = RepoRequestIssue(200, "Bulk", bulk_body, "alice", "u200")
+    calls = {"count": 0}
+
+    def fake_graphql(_token: str, _query: str) -> JsonDict:
+        calls["count"] += 1
+        return {
+            "rateLimit": {"cost": 1, "remaining": 4999},
+            "r0": _make_node("org/bulk-a"),
+            "r1": _make_node("org/bulk-b"),
+            "r2": _make_node("org/bulk-a"),
+            "r3": _make_node("org/bulk-priv", is_private=True),
+        }
+
+    accepted, rejected, _ = ingest_repo_requests.validate_repo_requests(
+        issues=[issue],
+        existing_repo_ids=set(),
+        github_token="tok",
+        graphql_fn=fake_graphql,
+    )
+    assert calls["count"] == 1
+    assert [c.record["repo_id"] for c in accepted] == ["org/bulk-a", "org/bulk-b"]
+    assert len(rejected) == 3
+
+    base_path = tmp_path / "base_sample.json"
+    _ = base_path.write_text(json.dumps({"repos": []}), encoding="utf-8")
+    total_path = tmp_path / "total_sample.json"
+    delta_path = tmp_path / "delta.json"
+    _ = ingest_repo_requests.update_total_sample(total_path, accepted)
+    _ = ingest_repo_requests.write_delta_manifest(delta_path, accepted)
+
+    ingest_repo_requests.verify_staging_invariants(
+        fetched_issues=[issue],
+        accepted=accepted,
+        rejected=rejected,
+        base_sample_path=base_path,
+        total_sample_path=total_path,
+        delta_manifest_path=delta_path,
+    )
+
+    rest_calls: list[tuple[str, str, JsonDict | None]] = []
+
+    def fake_rest(method: str, url: str, _token: str, payload: JsonDict | None = None) -> object:
+        rest_calls.append((method, url, payload))
+        return {}
+
+    ingest_repo_requests.close_processed_issues("o/r", "tok", 88, accepted, rejected, rest_fn=fake_rest)
+    assert len(rest_calls) == 2
+    assert "2 accepted, 3 rejected" in str(rest_calls[0][2])
+    assert rest_calls[1][2] == {"state": "closed", "state_reason": "completed"}
+
+
+def test_bulk_graphql_chunks_120_candidates_into_3_calls() -> None:
+    lines = "\n".join(f"org/repo-{i}" for i in range(120))
+    issue = RepoRequestIssue(300, "120 repos", lines, "bob", "u300")
+    calls = {"count": 0}
+
+    def fake_graphql(_token: str, _query: str) -> JsonDict:
+        idx_offset = calls["count"] * 50
+        calls["count"] += 1
+        data: JsonDict = {"rateLimit": {"cost": 1, "remaining": 4999}}
+        for i in range(50):
+            data[f"r{i}"] = _make_node(f"org/repo-{idx_offset + i}")
+        return data
+
+    accepted, rejected, _ = ingest_repo_requests.validate_repo_requests(
+        issues=[issue],
+        existing_repo_ids=set(),
+        github_token="tok",
+        graphql_fn=fake_graphql,
+    )
+    assert calls["count"] == 3
+    assert len(accepted) == 120
+    assert rejected == []
+
+    body = ingest_repo_requests.render_staged_issue_body("2026-12", accepted * 10, [], "abc", 3)
+    assert len(body) <= ingest_repo_requests.MAX_GITHUB_BODY_CHARS
