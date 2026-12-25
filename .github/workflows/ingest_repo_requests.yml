@@ -1,0 +1,208 @@
+name: ingest-repo-requests
+
+on:
+  schedule:
+    - cron: "0 2 15 * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Validate and report without mutating samples, issues, PRs, or Hugging Face"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+jobs:
+  curate:
+    runs-on: ubuntu-latest
+    outputs:
+      accepted_count: ${{ steps.ingest.outputs.accepted_count }}
+      staged_issue_number: ${{ steps.ingest.outputs.staged_issue_number }}
+      dry_run: ${{ steps.resolve.outputs.dry_run }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve run mode
+        id: resolve
+        run: |
+          DRY_RUN="${{ inputs.dry_run || 'false' }}"
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            DRY_RUN="false"
+          fi
+          echo "dry_run=$DRY_RUN" >> "$GITHUB_OUTPUT"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install Python dependencies
+        run: uv sync --frozen
+
+      - name: Fetch existing warehouse metadata for deduplication
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          mkdir -p warehouse/base
+          uv run python -c "
+          import os
+          from huggingface_hub import hf_hub_download
+          token = os.getenv('HF_TOKEN') or None
+          try:
+              hf_hub_download(repo_id='AsifSayyed/theseus-warehouse', filename='repos_metadata.parquet', repo_type='dataset', local_dir='warehouse/base', token=token)
+          except Exception as exc:
+              print(f'Skipping HF metadata preload: {exc}')
+          "
+
+      - name: Validate and curate repo-request issues
+        id: ingest
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          ARGS=(--repo "${{ github.repository }}" --warehouse-parquet warehouse/base/repos_metadata.parquet)
+          if [ "${{ steps.resolve.outputs.dry_run }}" = "true" ]; then
+            ARGS+=(--dry-run)
+          else
+            ARGS+=(--apply-github)
+          fi
+          uv run python scripts/ingest_repo_requests.py "${ARGS[@]}"
+          ACCEPTED=$(uv run python -c "import json; print(json.load(open('warehouse/ingest_summary.json'))['accepted'])")
+          STAGED_NUM=$(uv run python -c "import json; print(json.load(open('warehouse/ingest_summary.json'))['staged_issue_number'])")
+          echo "accepted_count=$ACCEPTED" >> "$GITHUB_OUTPUT"
+          echo "staged_issue_number=$STAGED_NUM" >> "$GITHUB_OUTPUT"
+
+      - name: Push staged-repo branch and open PR
+        if: steps.ingest.outputs.accepted_count != '0' && steps.resolve.outputs.dry_run != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B staged-repo
+          git add samples/total_sample.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(corpus): stage monthly repo-request additions"
+            git push --force origin staged-repo
+          fi
+          uv run python -c "import json, pathlib; s = json.load(open('warehouse/ingest_summary.json')); pathlib.Path('warehouse/pr_body.md').write_text(s['staged_body'], encoding='utf-8')"
+          EXISTING_PR=$(gh pr list --repo "${{ github.repository }}" --head staged-repo --base main --state open --json number --jq '.[0].number // ""')
+          if [ -n "$EXISTING_PR" ]; then
+            gh pr edit "$EXISTING_PR" --repo "${{ github.repository }}" --body-file warehouse/pr_body.md
+          else
+            gh pr create --repo "${{ github.repository }}" --head staged-repo --base main \
+              --title "chore(corpus): stage monthly repo-request additions" \
+              --body-file warehouse/pr_body.md \
+              --reviewer AsifSayyed || gh pr create --repo "${{ github.repository }}" --head staged-repo --base main \
+              --title "chore(corpus): stage monthly repo-request additions" \
+              --body-file warehouse/pr_body.md
+          fi
+
+      - name: Upload delta manifest artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: delta-manifest
+          path: |
+            warehouse/delta_corpus_manifest.json
+            warehouse/ingest_summary.json
+
+  blame_and_publish:
+    needs: curate
+    if: needs.curate.outputs.accepted_count != '0' && needs.curate.outputs.dry_run != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 345
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install dependencies & build theseus-engine
+        run: |
+          uv sync --frozen
+          cargo build --release --manifest-path engine/Cargo.toml
+
+      - name: Download delta manifest
+        uses: actions/download-artifact@v4
+        with:
+          name: delta-manifest
+          path: warehouse
+
+      - name: Run delta blame pipeline
+        run: |
+          uv run python scripts/run_batch.py \
+            --manifest warehouse/delta_corpus_manifest.json \
+            --output-dir warehouse/delta \
+            --workers 2 \
+            --threads-per-worker 2 \
+            --timeout-sec 3600
+
+      - name: Build delta Parquet tables
+        run: |
+          uv run python scripts/build_warehouse.py \
+            --manifest warehouse/delta_corpus_manifest.json \
+            --raw-dir warehouse/delta/raw \
+            --output-dir warehouse/delta
+
+      - name: Fetch existing Parquet warehouse from Hugging Face
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          mkdir -p warehouse/base
+          uv run python -c "
+          import os
+          from huggingface_hub import hf_hub_download
+          token = os.getenv('HF_TOKEN') or None
+          for fname in ['repos_metadata.parquet', 'snapshots.parquet', 'snapshot_activity.parquet', 'dependencies.parquet', 'fossils_metadata.parquet', 'fossils_permissive.parquet', 'ai_commits.parquet']:
+              try:
+                  hf_hub_download(repo_id='AsifSayyed/theseus-warehouse', filename=fname, repo_type='dataset', local_dir='warehouse/base', token=token)
+              except Exception as exc:
+                  print(f'Skipping optional/missing {fname}: {exc}')
+          "
+
+      - name: Merge delta into warehouse, audit, analyze & export Observatory JSONs
+        run: |
+          uv run python scripts/merge_warehouse_delta.py \
+            --base-dir warehouse/base \
+            --delta-dir warehouse/delta \
+            --out-dir warehouse
+          cp warehouse/delta_corpus_manifest.json warehouse/corpus_manifest.json
+          cp warehouse/delta/runs.db warehouse/runs.db
+          uv run python scripts/audit_warehouse.py --report-out warehouse/audit_report.md --allow-partial
+          uv run python scripts/analyze_entropy.py
+          uv run python scripts/export_observatory_json.py --warehouse-dir warehouse
+
+      - name: Push updated warehouse + exhibits to Hugging Face
+        if: env.HF_TOKEN != ''
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          uv run python scripts/publish_dataset.py \
+            --warehouse-dir warehouse \
+            --hf-only \
+            --hf-repo-id AsifSayyed/theseus-warehouse \
+            --public-hf \
+            --include-observatory
+
+      - name: Report failure on staged issue
+        if: failure() && needs.curate.outputs.staged_issue_number != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh issue comment "${{ needs.curate.outputs.staged_issue_number }}" \
+            --repo "${{ github.repository }}" \
+            --body "Delta blame/publish failed in workflow run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}."
