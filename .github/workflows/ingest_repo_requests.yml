@@ -24,10 +24,10 @@ jobs:
       staged_issue_number: ${{ steps.ingest.outputs.staged_issue_number }}
       dry_run: ${{ steps.resolve.outputs.dry_run }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
+      - name: Checkout repository (SHA-256)
+        run: |
+          BRANCH="${{ github.ref_name }}"
+          git clone --branch "$BRANCH" "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" .
 
       - name: Resolve run mode
         id: resolve
@@ -120,8 +120,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 345
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - name: Checkout repository (SHA-256)
+        run: |
+          BRANCH="${{ github.ref_name }}"
+          git clone --depth=1 --branch "$BRANCH" "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" .
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
