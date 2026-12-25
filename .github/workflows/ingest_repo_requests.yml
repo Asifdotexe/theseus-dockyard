@@ -10,6 +10,11 @@ on:
         required: false
         type: boolean
         default: false
+      blame_total_sample:
+        description: "Re-blame all repos in samples/total_sample.json (e.g. from staged-repo) and publish"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -68,20 +73,32 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
-          ARGS=(--repo "${{ github.repository }}" --warehouse-parquet warehouse/base/repos_metadata.parquet)
-          if [ "${{ steps.resolve.outputs.dry_run }}" = "true" ]; then
-            ARGS+=(--dry-run)
+          if [ "${{ inputs.blame_total_sample }}" = "true" ]; then
+            git fetch origin staged-repo && git checkout origin/staged-repo -- samples/total_sample.json || true
+            uv run python -c "
+          import json, pathlib
+          total = json.loads(pathlib.Path('samples/total_sample.json').read_text(encoding='utf-8'))
+          repos = total.get('repos', [])
+          pathlib.Path('warehouse').mkdir(parents=True, exist_ok=True)
+          pathlib.Path('warehouse/delta_corpus_manifest.json').write_text(json.dumps({'repos': repos}, indent=2), encoding='utf-8')
+          pathlib.Path('warehouse/ingest_summary.json').write_text(json.dumps({'accepted': len(repos), 'staged_issue_number': 0}, indent=2), encoding='utf-8')
+          "
           else
-            ARGS+=(--apply-github)
+            ARGS=(--repo "${{ github.repository }}" --warehouse-parquet warehouse/base/repos_metadata.parquet)
+            if [ "${{ steps.resolve.outputs.dry_run }}" = "true" ]; then
+              ARGS+=(--dry-run)
+            else
+              ARGS+=(--apply-github)
+            fi
+            uv run python scripts/ingest_repo_requests.py "${ARGS[@]}"
           fi
-          uv run python scripts/ingest_repo_requests.py "${ARGS[@]}"
           ACCEPTED=$(uv run python -c "import json; print(json.load(open('warehouse/ingest_summary.json'))['accepted'])")
           STAGED_NUM=$(uv run python -c "import json; print(json.load(open('warehouse/ingest_summary.json'))['staged_issue_number'])")
           echo "accepted_count=$ACCEPTED" >> "$GITHUB_OUTPUT"
           echo "staged_issue_number=$STAGED_NUM" >> "$GITHUB_OUTPUT"
 
       - name: Push staged-repo branch and open PR
-        if: steps.ingest.outputs.accepted_count != '0' && steps.resolve.outputs.dry_run != 'true'
+        if: steps.ingest.outputs.accepted_count != '0' && steps.resolve.outputs.dry_run != 'true' && inputs.blame_total_sample != true
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -96,14 +113,14 @@ jobs:
           uv run python -c "import json, pathlib; s = json.load(open('warehouse/ingest_summary.json')); pathlib.Path('warehouse/pr_body.md').write_text(s['staged_body'], encoding='utf-8')"
           EXISTING_PR=$(gh pr list --repo "${{ github.repository }}" --head staged-repo --base main --state open --json number --jq '.[0].number // ""')
           if [ -n "$EXISTING_PR" ]; then
-            gh pr edit "$EXISTING_PR" --repo "${{ github.repository }}" --body-file warehouse/pr_body.md
+            gh pr edit "$EXISTING_PR" --repo "${{ github.repository }}" --body-file warehouse/pr_body.md || echo "::warning::Failed to update PR #$EXISTING_PR"
           else
             gh pr create --repo "${{ github.repository }}" --head staged-repo --base main \
               --title "chore(corpus): stage monthly repo-request additions" \
               --body-file warehouse/pr_body.md \
               --reviewer AsifSayyed || gh pr create --repo "${{ github.repository }}" --head staged-repo --base main \
               --title "chore(corpus): stage monthly repo-request additions" \
-              --body-file warehouse/pr_body.md
+              --body-file warehouse/pr_body.md || echo "::warning::GitHub Actions lacks PR creation permission. Open manually: https://github.com/${{ github.repository }}/pull/new/staged-repo"
           fi
 
       - name: Upload delta manifest artifact
