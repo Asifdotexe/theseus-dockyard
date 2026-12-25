@@ -1,0 +1,54 @@
+name: update-download-stats
+
+on:
+  schedule:
+    - cron: "0 3 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  update-stats:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository (SHA-256)
+        run: |
+          BRANCH="${{ github.ref_name }}"
+          git clone --branch "$BRANCH" "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" .
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install Python dependencies
+        run: uv sync --frozen
+
+      - name: Fetch download stats & render light/dark SVG charts
+        run: uv run python scripts/update_download_stats.py
+
+      - name: Commit and push stats to main (PR fallback if protected)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/download_stats.json docs/downloads_light.svg docs/downloads_dark.svg README.md
+          if git diff --cached --quiet; then
+            echo "No download stats changes."
+            exit 0
+          fi
+          git commit -m "chore(stats): update weekly download chart $(date -u +%Y-%m-%d)"
+          if ! git push origin HEAD:main; then
+            echo "::warning::Direct push to main rejected; falling back to PR on stats/download-chart"
+            git checkout -B stats/download-chart
+            git push --force origin stats/download-chart
+            EXISTING_PR=$(gh pr list --repo "${{ github.repository }}" --head stats/download-chart --base main --state open --json number --jq '.[0].number // ""')
+            if [ -z "$EXISTING_PR" ]; then
+              gh pr create --repo "${{ github.repository }}" --head stats/download-chart --base main \
+                --title "chore(stats): update weekly download chart $(date -u +%Y-%m-%d)" \
+                --body "Automated weekly Hugging Face & Zenodo download chart update." || true
+            fi
+          fi
