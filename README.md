@@ -59,6 +59,26 @@
 
 ---
 
+## Dataset Downloads
+
+<!-- DOWNLOAD_STATS_START -->
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/downloads_dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/downloads_light.svg" />
+    <img alt="Dataset Downloads (Hugging Face & Zenodo)" src="docs/downloads_light.svg" />
+  </picture>
+</p>
+
+| Source | Recent / 30d | Cumulative All-Time | Updated |
+| :--- | ---: | ---: | :--- |
+| Hugging Face (`theseus-warehouse`) | 126 | 126 | 2026-12-25 |
+| Zenodo (`25393776`) | 23 (wk Δ) | 23 | 2026-12-25 |
+| **Combined** | — | **149** | 2026-12-25 |
+<!-- DOWNLOAD_STATS_END -->
+
+---
+
 ## Citation
 
 If you use the dataset or **The Theseus Index** reports in your work, please cite:

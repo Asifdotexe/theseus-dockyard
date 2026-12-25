@@ -191,6 +191,14 @@ jobs:
             --manifest warehouse/delta_corpus_manifest.json \
             --raw-dir warehouse/delta/raw \
             --output-dir warehouse/delta
+          uv run python -c "
+          import json, pathlib
+          from datetime import datetime, timezone
+          from scripts import build_corpus
+          repos = json.loads(pathlib.Path('warehouse/delta_corpus_manifest.json').read_text(encoding='utf-8')).get('repos', [])
+          if repos:
+              build_corpus.write_outputs(pathlib.Path('warehouse/delta'), repos, 0, len(repos), datetime.now(timezone.utc).isoformat())
+          "
 
       - name: Fetch existing Parquet warehouse from Hugging Face
         env:
@@ -219,6 +227,24 @@ jobs:
           uv run python scripts/audit_warehouse.py --report-out warehouse/audit_report.md --allow-partial
           uv run python scripts/analyze_entropy.py
           uv run python scripts/export_observatory_json.py --warehouse-dir warehouse
+          uv run python -c "
+          import json, pathlib, sqlite3, sys
+          import duckdb
+          with sqlite3.connect('warehouse/delta/runs.db') as c:
+              completed = {r[0] for r in c.execute(\"SELECT repo_id FROM repo_runs WHERE status = 'completed'\")}
+          with duckdb.connect() as conn:
+              rows = conn.execute(\"SELECT repo_id, primary_language, era_cohort FROM 'warehouse/repos_metadata.parquet'\").fetchall()
+          meta = {r[0]: (r[1], r[2]) for r in rows}
+          missing = [rid for rid in sorted(completed) if rid not in meta or not meta[rid][0] or not meta[rid][1]]
+          if missing:
+              sys.exit(f'Metadata parity check failed for completed delta repo(s): {missing}')
+          idx = json.loads(pathlib.Path('warehouse/observatory_export/index.json').read_text(encoding='utf-8'))
+          idx_map = {r['repo_id']: r for r in idx.get('repos', [])}
+          bad_ui = [rid for rid in sorted(completed) if rid in idx_map and (not idx_map[rid].get('language') or not idx_map[rid].get('era'))]
+          if bad_ui:
+              sys.exit(f'Observatory index metadata missing for completed delta repo(s): {bad_ui}')
+          print(f'[OK]   Metadata parity verified for {len(completed)} completed delta repo(s).')
+          "
 
       - name: Push updated warehouse + exhibits to Hugging Face
         if: env.HF_TOKEN != ''
