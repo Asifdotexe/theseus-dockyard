@@ -94,13 +94,21 @@ jobs:
               cp warehouse_prev/runs.db warehouse/runs.db
             fi
             SEED_COUNT=$(uv run python -c "import json; print(len(json.load(open('warehouse/corpus_manifest.json'))['repos']))")
-            if [ "$TOTAL_REPOS" -gt "$SEED_COUNT" ]; then
-              echo "Expanding corpus from $SEED_COUNT to $TOTAL_REPOS repos..."
-              uv run python scripts/build_corpus.py --total-repos "$TOTAL_REPOS" --seed-manifest warehouse/corpus_manifest.json
+            EXTRA_ARGS=""
+            if [ -f samples/total_sample.json ]; then
+              EXTRA_ARGS="--extra-manifest samples/total_sample.json"
+            fi
+            if [ "$TOTAL_REPOS" -gt "$SEED_COUNT" ] || [ -n "$EXTRA_ARGS" ]; then
+              echo "Syncing/expanding corpus from $SEED_COUNT (target $TOTAL_REPOS)..."
+              uv run python scripts/build_corpus.py --total-repos "$TOTAL_REPOS" --seed-manifest warehouse/corpus_manifest.json $EXTRA_ARGS
             fi
           elif [ -f samples/base_sample.json ]; then
             echo "Seeding corpus from samples/base_sample.json up to $TOTAL_REPOS repos..."
-            uv run python scripts/build_corpus.py --total-repos "$TOTAL_REPOS" --seed-manifest samples/base_sample.json
+            EXTRA_ARGS=""
+            if [ -f samples/total_sample.json ]; then
+              EXTRA_ARGS="--extra-manifest samples/total_sample.json"
+            fi
+            uv run python scripts/build_corpus.py --total-repos "$TOTAL_REPOS" --seed-manifest samples/base_sample.json $EXTRA_ARGS
           else
             uv run python scripts/build_corpus.py --total-repos "$TOTAL_REPOS"
           fi

@@ -24,6 +24,14 @@ doctor:
 corpus:
     uv run python scripts/build_corpus.py
 
+# Validate and stage open repo-request issues (dry run)
+ingest-requests-dry-run:
+    uv run python scripts/ingest_repo_requests.py --dry-run
+
+# Merge delta Parquet tables from warehouse/delta into warehouse/
+merge-delta:
+    uv run python scripts/merge_warehouse_delta.py --base-dir warehouse/base --delta-dir warehouse/delta --out-dir warehouse
+
 # Run parallel theseus-engine batch scrape across corpus_manifest.json
 scrape:
     uv run python scripts/run_batch.py

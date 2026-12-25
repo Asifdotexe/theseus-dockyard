@@ -374,23 +374,31 @@ def write_outputs(
 
 def _load_seed_records(
     seed_manifest_path: Path | None,
+    extra_manifest_paths: list[Path] | None = None,
 ) -> tuple[list[JsonDict], set[str], dict[tuple[str, str], int]]:
-    if seed_manifest_path is None or not seed_manifest_path.exists():
+    paths: list[Path] = []
+    if seed_manifest_path is not None and seed_manifest_path.exists():
+        paths.append(seed_manifest_path)
+    for extra in extra_manifest_paths or []:
+        if extra.exists():
+            paths.append(extra)
+    if not paths:
         return [], set(), {}
-    payload = _as_dict(cast(object, json.loads(seed_manifest_path.read_text(encoding="utf-8"))))
     seed_records: list[JsonDict] = []
     seen_repo_ids: set[str] = set()
     seed_counts: dict[tuple[str, str], int] = {}
-    for raw_item in _as_list(payload.get("repos")):
-        record = _as_dict(raw_item)
-        repo_id = _as_str(record.get("repo_id"))
-        if not repo_id or repo_id in seen_repo_ids:
-            continue
-        seen_repo_ids.add(repo_id)
-        seed_records.append(record)
-        key = (_as_str(record.get("stratum_language")), _as_str(record.get("era_cohort")))
-        if key[0] and key[1]:
-            seed_counts[key] = seed_counts.get(key, 0) + 1
+    for path in paths:
+        payload = _as_dict(cast(object, json.loads(path.read_text(encoding="utf-8"))))
+        for raw_item in _as_list(payload.get("repos")):
+            record = _as_dict(raw_item)
+            repo_id = _as_str(record.get("repo_id"))
+            if not repo_id or repo_id in seen_repo_ids:
+                continue
+            seen_repo_ids.add(repo_id)
+            seed_records.append(record)
+            key = (_as_str(record.get("stratum_language")), _as_str(record.get("era_cohort")))
+            if key[0] and key[1]:
+                seed_counts[key] = seed_counts.get(key, 0) + 1
     return seed_records, seen_repo_ids, seed_counts
 
 
@@ -401,6 +409,7 @@ def build_corpus(
     dry_run: bool = False,
     query_fn: GraphQLQueryFn = execute_graphql_query,
     seed_manifest_path: Path | None = None,
+    extra_manifest_paths: list[Path] | None = None,
 ) -> tuple[list[JsonDict], int]:
     """Discover a stratified repository corpus and optionally persist outputs.
 
@@ -410,6 +419,7 @@ def build_corpus(
     :param dry_run: When ``True``, skip writing manifest/Parquet/cache files to disk.
     :param query_fn: Callable executing GraphQL queries (injectable for testing).
     :param seed_manifest_path: Optional existing ``corpus_manifest.json`` to preserve and expand.
+    :param extra_manifest_paths: Optional additional sample/manifest JSONs to union into the seed.
     """
     resolved_output_dir = output_dir or Path("warehouse")
     now_utc = datetime.now(timezone.utc)
@@ -418,7 +428,9 @@ def build_corpus(
     active_since_date = active_cutoff.strftime("%Y-%m-%d")
 
     strata = scale_strata(total_repos)
-    selected_records, seen_repo_ids, seed_counts = _load_seed_records(seed_manifest_path)
+    selected_records, seen_repo_ids, seed_counts = _load_seed_records(
+        seed_manifest_path, extra_manifest_paths=extra_manifest_paths
+    )
     api_points_used = 0
 
     for stratum in strata:
@@ -483,6 +495,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help="Optional existing corpus_manifest.json to preserve and expand up to --total-repos.",
     )
+    _ = parser.add_argument(
+        "--extra-manifest",
+        type=Path,
+        action="append",
+        default=[],
+        help="Additional sample/manifest JSON(s) to union into the corpus.",
+    )
     return parser.parse_args(argv)
 
 
@@ -499,6 +518,7 @@ def main() -> int:
     output_dir = cast(Path, args.output_dir)
     dry_run = bool(cast(object, args.dry_run))
     seed_manifest = cast(Path | None, args.seed_manifest)
+    extra_manifests = cast(list[Path], args.extra_manifest)
 
     try:
         records, api_points_used = build_corpus(
@@ -507,6 +527,7 @@ def main() -> int:
             output_dir=output_dir,
             dry_run=dry_run,
             seed_manifest_path=seed_manifest,
+            extra_manifest_paths=extra_manifests,
         )
     except (urllib.error.URLError, RuntimeError, ValueError) as error:
         print(f"[FAIL] Corpus discovery failed: {error}", file=sys.stderr)
