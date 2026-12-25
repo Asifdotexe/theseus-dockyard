@@ -1,12 +1,13 @@
 {
   "total_sample_id": "total_sample_additions",
-  "updated_at": "2026-12-25T10:40:46.739697+00:00",
-  "total_repos": 10,
-  "total_sample_sha256": "c6f6553d9d62daa46b1259a025ab26df8e2d8d88a7f87905c7062634833f396b",
+  "updated_at": "2026-12-25T12:56:13.289949+00:00",
+  "total_repos": 11,
+  "total_sample_sha256": "0d584871bd8a0f471c39b5f9fd293f0ffe8c96fff4e3c3e4a639f835d4d00517",
   "strata_counts": {
     "typescript_js:2023_2026": 1,
     "python:2023_2026": 5,
-    "other:2023_2026": 4
+    "other:2023_2026": 4,
+    "python:pre_2018": 1
   },
   "repos": [
     {
@@ -311,6 +312,36 @@
       "latest_release_at": "2026-02-08T07:04:34Z",
       "description": "RecommendationHaki is a Python-based anime recommendation system that utilizes natural language processing (NLP) to suggest anime based on user preferences.",
       "collected_at": "2026-12-25T10:40:44.971929+00:00"
+    },
+    {
+      "repo_id": "mwaskom/seaborn",
+      "url": "https://github.com/mwaskom/seaborn",
+      "default_branch": "master",
+      "spdx_id": "BSD-3-Clause",
+      "license_name": "BSD 3-Clause \"New\" or \"Revised\" License",
+      "primary_language": "Python",
+      "era_cohort": "pre_2018",
+      "stratum_language": "python",
+      "created_at": "2012-06-18T18:41:19Z",
+      "pushed_at": "2026-10-08T01:29:20Z",
+      "stargazer_count": 14164,
+      "fork_count": 2211,
+      "watchers_count": 246,
+      "is_fork": false,
+      "is_archived": false,
+      "is_mirror": false,
+      "disk_usage_kb": 54627,
+      "topics": [
+        "data-science",
+        "data-visualization",
+        "matplotlib",
+        "pandas",
+        "python"
+      ],
+      "latest_release_tag": "v0.13.2",
+      "latest_release_at": "2024-01-25T13:21:20Z",
+      "description": "Statistical data visualization in Python",
+      "collected_at": "2026-12-25T12:56:12.878894+00:00"
     }
   ]
 }
