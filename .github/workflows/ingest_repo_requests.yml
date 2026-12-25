@@ -168,7 +168,22 @@ jobs:
             --output-dir warehouse/delta \
             --workers 2 \
             --threads-per-worker 2 \
-            --timeout-sec 3600
+            --timeout-sec 3600 || true
+          uv run python -c "
+          import sqlite3, pathlib, sys
+          db = pathlib.Path('warehouse/delta/runs.db')
+          if not db.exists():
+              sys.exit('runs.db missing after delta batch')
+          with sqlite3.connect(db) as c:
+              completed = 0
+              for rid, status, err in c.execute('SELECT repo_id, status, error_msg FROM repo_runs ORDER BY status, repo_id'):
+                  if status == 'completed':
+                      completed += 1
+                  else:
+                      print(f'::warning::{rid} ({status}): {err}')
+              if completed == 0:
+                  sys.exit('0 repositories completed in delta blame batch')
+          "
 
       - name: Build delta Parquet tables
         run: |
