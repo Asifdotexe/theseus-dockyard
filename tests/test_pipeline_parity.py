@@ -111,7 +111,7 @@ def _write_synthetic_repo_raw(raw_dir: Path, slug: str, repo_id: str) -> None:
                 "ai_commits_in_month": 1,
                 "ai_coauthored_commits": 1,
                 "ai_bot_commits": 0,
-                "ai_agent_json": "{\"claude\": 1}",
+                "ai_agent_json": '{"claude": 1}',
                 "human_coauthored_commits": 2,
                 "revert_commits_in_month": 0,
                 "conventional_commits_in_month": 1,

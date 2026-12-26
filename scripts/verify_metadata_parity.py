@@ -65,9 +65,7 @@ def verify_metadata_parity(
             meta[rid_str] = (lang_str, era_str)
 
     if blank_rows:
-        raise ValueError(
-            f"Blank repo_id/primary_language/era_cohort in repos_metadata.parquet: {blank_rows[:20]}"
-        )
+        raise ValueError(f"Blank repo_id/primary_language/era_cohort in repos_metadata.parquet: {blank_rows[:20]}")
 
     target_repos: set[str] = set(meta.keys())
     completed_count = 0
