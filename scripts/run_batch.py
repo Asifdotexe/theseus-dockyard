@@ -320,6 +320,29 @@ def process_single_repo(
             err = (engine_res.stderr or engine_res.stdout or "theseus-engine failed").strip()[-500:]
             return RepoResult(job.repo_id, "failed", round(time.monotonic() - start_time, 2), err, None)
 
+        ai_commits_dir = raw_dir / "ai_commits"
+        ai_commits_dir.mkdir(parents=True, exist_ok=True)
+        ai_telemetry_path = ai_commits_dir / f"{slug}.jsonl"
+        telemetry_remaining = max(1, int(timeout_sec - (time.monotonic() - start_time)))
+        telemetry_cmd = [
+            str(engine_bin),
+            "--repo-path",
+            str(clone_dir),
+            "--commit-telemetry-only",
+            "--commit-telemetry-output",
+            str(ai_telemetry_path),
+        ]
+        telemetry_res = subprocess.run(
+            telemetry_cmd,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=telemetry_remaining,
+        )
+        if telemetry_res.returncode != 0:
+            err = (telemetry_res.stderr or telemetry_res.stdout or "commit-telemetry failed").strip()[-500:]
+            print(f"[WARN] {job.repo_id} commit-telemetry skipped: {err}", file=sys.stderr)
+
         last_snapshot = _read_last_snapshot_date(history_path)
         return RepoResult(job.repo_id, "completed", round(time.monotonic() - start_time, 2), None, last_snapshot)
     except subprocess.TimeoutExpired:
