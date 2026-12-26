@@ -10,6 +10,9 @@ from typing import cast
 
 import duckdb
 
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
 JsonDict = dict[str, object]
 
 PERMISSIVE_SPDX_ALLOWLIST = frozenset(
