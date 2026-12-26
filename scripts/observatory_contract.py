@@ -255,7 +255,14 @@ def validate_telemetry_payload(payload: JsonDict, max_bytes: int = TELEMETRY_MAX
         _require_num(row, "median_pkgs", p)
         _require_num(row, "mean_pkgs", p)
 
-    for idx, item in enumerate(_require_list(payload["hypotheses"], "telemetry.hypotheses")):
+    hyp_items = _require_list(payload["hypotheses"], "telemetry.hypotheses")
+    expected_hyp_ids = ["H1", "H2", "H3", "H4", "H5", "H6"]
+    if len(hyp_items) != len(expected_hyp_ids):
+        raise ContractValidationError(
+            f"telemetry.hypotheses must contain {len(expected_hyp_ids)} items (H1-H6), got {len(hyp_items)}"
+        )
+    actual_hyp_ids: list[str] = []
+    for idx, item in enumerate(hyp_items):
         p = f"telemetry.hypotheses[{idx}]"
         row = _require_dict(item, p)
         _require_keys(
@@ -276,6 +283,11 @@ def validate_telemetry_payload(payload: JsonDict, max_bytes: int = TELEMETRY_MAX
                 "method",
             ),
             p,
+        )
+        actual_hyp_ids.append(_require_str(row, "id", p))
+    if actual_hyp_ids != expected_hyp_ids:
+        raise ContractValidationError(
+            f"telemetry.hypotheses IDs mismatch: expected {expected_hyp_ids}, got {actual_hyp_ids}"
         )
 
     ai_t = _require_dict(payload["ai_telemetry"], "telemetry.ai_telemetry")

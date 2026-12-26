@@ -39,9 +39,9 @@ def _add_synthetic_ai_and_hypotheses(warehouse_dir: Path) -> None:
             {
                 "hypotheses": [
                     {
-                        "id": "H1",
-                        "question": "Does AI-era code turn over faster?",
-                        "null_hypothesis": "Matched 12m survival does not differ.",
+                        "id": f"H{idx}",
+                        "question": f"Synthetic hypothesis H{idx}?",
+                        "null_hypothesis": "No difference between cohorts.",
                         "test": "Mann-Whitney U",
                         "group_a": "Pre-LLM",
                         "group_b": "AI-Era",
@@ -52,6 +52,7 @@ def _add_synthetic_ai_and_hypotheses(warehouse_dir: Path) -> None:
                         "p_adj": 0.001,
                         "verdict": "Supported",
                     }
+                    for idx in range(1, 7)
                 ]
             }
         ),
@@ -184,7 +185,7 @@ def test_telemetry_numeric_parity(tmp_path: Path) -> None:
     assert window["curr_label"] == "2026"
 
     hyps = cast(list[dict[str, object]], telemetry["hypotheses"])
-    assert len(hyps) == 1
+    assert len(hyps) == 6
     assert hyps[0]["id"] == "H1"
     assert hyps[0]["verdict"] == "Supported"
     assert hyps[0]["effect_size"] == -0.125
