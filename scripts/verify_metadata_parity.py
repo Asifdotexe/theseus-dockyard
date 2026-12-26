@@ -47,11 +47,10 @@ def verify_metadata_parity(
             if row is None or cast(int, row[0]) == 0:
                 raise ValueError(f"Parquet table is empty: {table_name}")
 
+        meta_path = (warehouse_dir / "repos_metadata.parquet").as_posix()
         meta_rows = cast(
             list[tuple[str | None, str | None, str | None]],
-            conn.execute(
-                f"SELECT repo_id, primary_language, era_cohort FROM '{(warehouse_dir / 'repos_metadata.parquet').as_posix()}'"
-            ).fetchall(),
+            conn.execute(f"SELECT repo_id, primary_language, era_cohort FROM '{meta_path}'").fetchall(),
         )
 
     meta: dict[str, tuple[str, str]] = {}

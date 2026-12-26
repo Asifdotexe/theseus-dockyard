@@ -211,8 +211,10 @@ def test_full_vs_delta_merge_pipeline_parity(tmp_path: Path) -> None:
             assert full_rows == merged_rows, f"Row mismatch in {table}"
 
     # Compare Observatory index.json repo entries (excluding generated_at timestamp)
-    full_idx = cast(dict[str, object], json.loads((full_dir / "observatory_export" / "index.json").read_text(encoding="utf-8")))
-    merged_idx = cast(dict[str, object], json.loads((merged_dir / "observatory_export" / "index.json").read_text(encoding="utf-8")))
+    full_idx_path = full_dir / "observatory_export" / "index.json"
+    merged_idx_path = merged_dir / "observatory_export" / "index.json"
+    full_idx = cast(dict[str, object], json.loads(full_idx_path.read_text(encoding="utf-8")))
+    merged_idx = cast(dict[str, object], json.loads(merged_idx_path.read_text(encoding="utf-8")))
     assert full_idx["repos"] == merged_idx["repos"]
 
     # Standardized parity check passes on merged_dir
