@@ -496,7 +496,19 @@ def build_warehouse(
         _export_dependencies(connection, resolved_raw, resolved_output)
         _export_fossils(connection, resolved_raw, resolved_output, export_permissive)
 
-    return validate_warehouse(resolved_output)
+    row_counts = validate_warehouse(resolved_output)
+
+    ai_commits_dir = resolved_raw / "ai_commits"
+    if ai_commits_dir.is_dir() and any(ai_commits_dir.glob("*.jsonl")):
+        from scripts import backfill_ai_commits
+
+        ai_rows = backfill_ai_commits.consolidate_ai_commits_parquet(
+            ai_commits_dir,
+            resolved_output / "ai_commits.parquet",
+        )
+        row_counts["ai_commits.parquet"] = ai_rows
+
+    return row_counts
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:

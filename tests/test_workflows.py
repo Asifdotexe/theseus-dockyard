@@ -28,6 +28,7 @@ def test_all_workflows_avoid_sha1_actions_checkout() -> None:
 def test_ingest_workflow_is_fault_tolerant_on_partial_batch_failure() -> None:
     """Delta blame must tolerate single-repo failures while halting if zero repos complete."""
     text = (WORKFLOWS_DIR / "ingest_repo_requests.yml").read_text(encoding="utf-8")
-    assert "--timeout-sec 3600 || true" in text
+    assert "--timeout-sec 3600" in text
+    assert "$EXTRA_ARGS || true" in text
     assert "0 repositories completed in delta blame batch" in text
     assert "build_corpus.write_outputs(pathlib.Path('warehouse/delta')" in text

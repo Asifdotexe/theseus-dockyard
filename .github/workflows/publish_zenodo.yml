@@ -2,8 +2,7 @@ name: publish-zenodo
 
 on:
   schedule:
-    - cron: "0 6 1 1,4,7,10 *"
-    - cron: "0 6 31 12 *"
+    - cron: "0 6 5 2,5,8,11 *"
   workflow_dispatch:
     inputs:
       tag:
@@ -13,13 +12,13 @@ on:
       zenodo_sandbox:
         description: "Use Zenodo Sandbox (1) or Production (0)"
         required: true
-        default: "1"
+        default: "0"
       zenodo_record_id:
         description: "Existing Zenodo record ID for single-dataset newversion (leave blank for first release)"
         required: false
         default: ""
       scrape_run_id:
-        description: "Optional scrape.yml run ID to fetch warehouse-parquet (defaults to Hugging Face mirror)"
+        description: "Optional scrape.yml run ID to fetch warehouse-parquet (auto-resolves latest successful scrape.yml, else HF mirror)"
         required: false
         default: ""
       trigger_hf:
@@ -35,6 +34,7 @@ permissions:
 jobs:
   zenodo:
     runs-on: ubuntu-latest
+    environment: zenodo-production
     steps:
       - name: Checkout repository (SHA-256)
         run: |
@@ -50,14 +50,26 @@ jobs:
         run: uv sync --frozen
 
       - name: Fetch warehouse Parquet tables
+        id: fetch
         env:
           GH_TOKEN: ${{ github.token }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
           mkdir -p warehouse
-          if [ -n "${{ inputs.scrape_run_id }}" ]; then
-            gh run download "${{ inputs.scrape_run_id }}" --repo "${{ github.repository }}" -n warehouse-parquet -D warehouse
-          else
+          SCRAPE_ID="${{ inputs.scrape_run_id }}"
+          if [ -z "$SCRAPE_ID" ]; then
+            SCRAPE_ID=$(gh run list --repo "${{ github.repository }}" --workflow scrape.yml --status success --limit 1 --json databaseId --jq '.[0].databaseId // ""')
+          fi
+          FETCHED_ARTIFACT="false"
+          if [ -n "$SCRAPE_ID" ]; then
+            if gh run download "$SCRAPE_ID" --repo "${{ github.repository }}" -n warehouse-parquet -D warehouse; then
+              FETCHED_ARTIFACT="true"
+              echo "Fetched warehouse-parquet from scrape.yml run $SCRAPE_ID"
+            else
+              echo "::warning::Failed to download warehouse-parquet from run $SCRAPE_ID; falling back to Hugging Face mirror"
+            fi
+          fi
+          if [ "$FETCHED_ARTIFACT" != "true" ]; then
             uv run python -c "
           import os
           from huggingface_hub import hf_hub_download
@@ -65,15 +77,24 @@ jobs:
           token = os.getenv('HF_TOKEN') or None
           for fname in ['repos_metadata.parquet', 'snapshots.parquet', 'snapshot_activity.parquet', 'dependencies.parquet', 'fossils_metadata.parquet']:
               hf_hub_download(repo_id=repo_id, filename=fname, repo_type='dataset', local_dir='warehouse', token=token)
+          for opt_fname in ['fossils_permissive.parquet', 'ai_commits.parquet']:
+              try:
+                  hf_hub_download(repo_id=repo_id, filename=opt_fname, repo_type='dataset', local_dir='warehouse', token=token)
+              except Exception as exc:
+                  print(f'Skipping optional {opt_fname}: {exc}')
           "
           fi
+          echo "scrape_run_id=$SCRAPE_ID" >> "$GITHUB_OUTPUT"
+
+      - name: Verify warehouse metadata parity before minting DOI
+        run: uv run python scripts/verify_metadata_parity.py --warehouse-dir warehouse --skip-observatory
 
       - name: Publish to Zenodo (DOI first)
         id: zenodo_pub
         env:
           ZENODO_TOKEN: ${{ secrets.ZENODO_TOKEN }}
         run: |
-          SANDBOX_VAL="${{ inputs.zenodo_sandbox || vars.ZENODO_SANDBOX || '1' }}"
+          SANDBOX_VAL="${{ inputs.zenodo_sandbox || vars.ZENODO_SANDBOX || '0' }}"
           RECORD_ID="${{ inputs.zenodo_record_id || vars.ZENODO_RECORD_ID || '' }}"
           ARGS=(--warehouse-dir warehouse --zenodo-only --zenodo-sandbox "$SANDBOX_VAL" --auto-zenodo-record)
           if [ -n "${{ inputs.tag }}" ]; then
@@ -96,7 +117,7 @@ jobs:
           if [ -n "${{ inputs.tag }}" ]; then
             ARGS+=(-f "tag=${{ inputs.tag }}")
           fi
-          if [ -n "${{ inputs.scrape_run_id }}" ]; then
-            ARGS+=(-f "scrape_run_id=${{ inputs.scrape_run_id }}")
+          if [ -n "${{ steps.fetch.outputs.scrape_run_id }}" ]; then
+            ARGS+=(-f "scrape_run_id=${{ steps.fetch.outputs.scrape_run_id }}")
           fi
           gh workflow run publish_huggingface.yml --repo "${{ github.repository }}" --ref "${{ github.ref_name }}" "${ARGS[@]}"

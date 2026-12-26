@@ -15,6 +15,10 @@ on:
         required: false
         type: boolean
         default: false
+      resume_run_id:
+        description: "Optional prior ingest_repo_requests.yml run ID to resume failed/pending delta shards"
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -28,6 +32,7 @@ jobs:
       accepted_count: ${{ steps.ingest.outputs.accepted_count }}
       staged_issue_number: ${{ steps.ingest.outputs.staged_issue_number }}
       dry_run: ${{ steps.resolve.outputs.dry_run }}
+      resume_run_id: ${{ steps.resolve.outputs.resume_run_id }}
     steps:
       - name: Checkout repository (SHA-256)
         run: |
@@ -38,10 +43,12 @@ jobs:
         id: resolve
         run: |
           DRY_RUN="${{ inputs.dry_run || 'false' }}"
+          RESUME_ID="${{ inputs.resume_run_id || '' }}"
           if [ "${{ github.event_name }}" = "schedule" ]; then
             DRY_RUN="false"
           fi
           echo "dry_run=$DRY_RUN" >> "$GITHUB_OUTPUT"
+          echo "resume_run_id=$RESUME_ID" >> "$GITHUB_OUTPUT"
 
       - name: Install uv
         uses: astral-sh/setup-uv@v5
@@ -131,11 +138,15 @@ jobs:
             warehouse/delta_corpus_manifest.json
             warehouse/ingest_summary.json
 
-  blame_and_publish:
+  blame:
     needs: curate
     if: needs.curate.outputs.accepted_count != '0' && needs.curate.outputs.dry_run != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 345
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
     steps:
       - name: Checkout repository (SHA-256)
         run: |
@@ -161,14 +172,95 @@ jobs:
           name: delta-manifest
           path: warehouse
 
-      - name: Run delta blame pipeline
+      - name: Restore prior delta shard state (if resuming)
+        if: needs.curate.outputs.resume_run_id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
+          gh run download "${{ needs.curate.outputs.resume_run_id }}" --repo "${{ github.repository }}" -n "delta-shard-${{ matrix.shard }}" -D warehouse_shard_prev || true
+          if [ -d warehouse_shard_prev/raw ]; then
+            mkdir -p warehouse/delta/raw
+            cp -rn warehouse_shard_prev/raw/* warehouse/delta/raw/ || true
+          fi
+          if [ -d warehouse_shard_prev/state ]; then
+            mkdir -p warehouse/delta/state
+            cp -rn warehouse_shard_prev/state/* warehouse/delta/state/ || true
+          fi
+
+      - name: Run delta shard blame pipeline
+        run: |
+          EXTRA_ARGS=""
+          if [ -n "${{ needs.curate.outputs.resume_run_id }}" ]; then
+            EXTRA_ARGS="--retry-failed"
+          fi
           uv run python scripts/run_batch.py \
             --manifest warehouse/delta_corpus_manifest.json \
             --output-dir warehouse/delta \
-            --workers 2 \
-            --threads-per-worker 2 \
-            --timeout-sec 3600 || true
+            --shard-index ${{ matrix.shard }} \
+            --num-shards 20 \
+            --workers 1 \
+            --threads-per-worker 4 \
+            --timeout-sec 3600 \
+            --max-batch-seconds 18000 \
+            $EXTRA_ARGS || true
+
+      - name: Upload delta shard outputs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: delta-shard-${{ matrix.shard }}
+          path: |
+            warehouse/delta/raw/
+            warehouse/delta/state/
+            warehouse/delta/runs.db
+
+  merge_and_publish:
+    needs: [curate, blame]
+    if: ${{ !cancelled() && needs.curate.outputs.accepted_count != '0' && needs.curate.outputs.dry_run != 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository (SHA-256)
+        run: |
+          BRANCH="${{ github.ref_name }}"
+          git clone --depth=1 --branch "$BRANCH" "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" .
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install Python dependencies
+        run: uv sync --frozen
+
+      - name: Download delta manifest and shard artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts_tmp
+
+      - name: Download prior delta shard artifacts (if resuming)
+        if: needs.curate.outputs.resume_run_id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p prev_artifacts
+          gh run download "${{ needs.curate.outputs.resume_run_id }}" --repo "${{ github.repository }}" -p "delta-shard-*" -D prev_artifacts || true
+
+      - name: Merge delta shards and verify completions
+        run: |
+          mkdir -p warehouse/delta/raw warehouse/delta/state
+          cp artifacts_tmp/delta-manifest/delta_corpus_manifest.json warehouse/
+          cp artifacts_tmp/delta-manifest/ingest_summary.json warehouse/
+          if [ -d prev_artifacts ]; then
+            for d in prev_artifacts/delta-shard-*; do
+              [ -d "$d/raw" ] && cp -rn "$d"/raw/* warehouse/delta/raw/ || true
+              [ -d "$d/state" ] && cp -rn "$d"/state/* warehouse/delta/state/ || true
+            done
+          fi
+          for d in artifacts_tmp/delta-shard-*; do
+            [ -d "$d/raw" ] && cp -rf "$d"/raw/* warehouse/delta/raw/ || true
+            [ -d "$d/state" ] && cp -rf "$d"/state/* warehouse/delta/state/ || true
+          done
+          uv run python -c "from pathlib import Path; from scripts.audit_warehouse import merge_shard_dbs; dbs = sorted(Path('prev_artifacts').glob('delta-shard-*/runs.db')) if Path('prev_artifacts').exists() else []; dbs += sorted(Path('artifacts_tmp').glob('delta-shard-*/runs.db')); merge_shard_dbs(dbs, Path('warehouse/delta/runs.db'))"
           uv run python -c "
           import sqlite3, pathlib, sys
           db = pathlib.Path('warehouse/delta/runs.db')
@@ -216,7 +308,7 @@ jobs:
                   print(f'Skipping optional/missing {fname}: {exc}')
           "
 
-      - name: Merge delta into warehouse, audit, analyze & export Observatory JSONs
+      - name: Merge delta into warehouse, audit, analyze, verify & export Observatory JSONs
         run: |
           uv run python scripts/merge_warehouse_delta.py \
             --base-dir warehouse/base \
@@ -227,24 +319,7 @@ jobs:
           uv run python scripts/audit_warehouse.py --report-out warehouse/audit_report.md --allow-partial
           uv run python scripts/analyze_entropy.py
           uv run python scripts/export_observatory_json.py --warehouse-dir warehouse
-          uv run python -c "
-          import json, pathlib, sqlite3, sys
-          import duckdb
-          with sqlite3.connect('warehouse/delta/runs.db') as c:
-              completed = {r[0] for r in c.execute(\"SELECT repo_id FROM repo_runs WHERE status = 'completed'\")}
-          with duckdb.connect() as conn:
-              rows = conn.execute(\"SELECT repo_id, primary_language, era_cohort FROM 'warehouse/repos_metadata.parquet'\").fetchall()
-          meta = {r[0]: (r[1], r[2]) for r in rows}
-          missing = [rid for rid in sorted(completed) if rid not in meta or not meta[rid][0] or not meta[rid][1]]
-          if missing:
-              sys.exit(f'Metadata parity check failed for completed delta repo(s): {missing}')
-          idx = json.loads(pathlib.Path('warehouse/observatory_export/index.json').read_text(encoding='utf-8'))
-          idx_map = {r['repo_id']: r for r in idx.get('repos', [])}
-          bad_ui = [rid for rid in sorted(completed) if rid in idx_map and (not idx_map[rid].get('language') or not idx_map[rid].get('era'))]
-          if bad_ui:
-              sys.exit(f'Observatory index metadata missing for completed delta repo(s): {bad_ui}')
-          print(f'[OK]   Metadata parity verified for {len(completed)} completed delta repo(s).')
-          "
+          uv run python scripts/verify_metadata_parity.py --warehouse-dir warehouse --runs-db warehouse/delta/runs.db
 
       - name: Push updated warehouse + exhibits to Hugging Face
         if: env.HF_TOKEN != ''
@@ -257,6 +332,17 @@ jobs:
             --hf-repo-id AsifSayyed/theseus-warehouse \
             --public-hf \
             --include-observatory
+
+      - name: Upload consolidated Parquet warehouse
+        uses: actions/upload-artifact@v4
+        with:
+          name: warehouse-parquet
+          path: |
+            warehouse/*.parquet
+            warehouse/runs.db
+            warehouse/corpus_manifest.json
+            warehouse/audit_report.md
+            warehouse/entropy_analysis.json
 
       - name: Report failure on staged issue
         if: failure() && needs.curate.outputs.staged_issue_number != '0'

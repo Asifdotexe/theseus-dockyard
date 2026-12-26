@@ -61,8 +61,16 @@ jobs:
           token = os.getenv('HF_TOKEN') or None
           for fname in ['repos_metadata.parquet', 'snapshots.parquet', 'snapshot_activity.parquet', 'dependencies.parquet', 'fossils_metadata.parquet']:
               hf_hub_download(repo_id=repo_id, filename=fname, repo_type='dataset', local_dir='warehouse', token=token)
+          for opt_fname in ['fossils_permissive.parquet', 'ai_commits.parquet']:
+              try:
+                  hf_hub_download(repo_id=repo_id, filename=opt_fname, repo_type='dataset', local_dir='warehouse', token=token)
+              except Exception as exc:
+                  print(f'Skipping optional {opt_fname}: {exc}')
           "
           fi
+
+      - name: Verify warehouse metadata parity
+        run: uv run python scripts/verify_metadata_parity.py --warehouse-dir warehouse --skip-observatory
 
       - name: Publish to Hugging Face
         env:
