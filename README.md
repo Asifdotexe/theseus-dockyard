@@ -9,6 +9,7 @@
 </p>
 
 <p align="center">
+  <a href="https://asifdotexe.github.io/Theseus/"><img src="https://img.shields.io/badge/Docs-Zensical-101B26?style=flat&logo=readthedocs&logoColor=white" alt="Documentation"></a>
   <a href="https://doi.org/10.5281/zenodo.25393776"><img src="https://zenodo.org/badge/DOI/10.5281/zenodo.25393776.svg" alt="DOI"></a>
   <a href="https://huggingface.co/datasets/AsifSayyed/theseus-warehouse"><img src="https://img.shields.io/badge/Hugging%20Face-theseus--warehouse-FFD21E?logo=huggingface&logoColor=000" alt="Hugging Face Dataset"></a>
 </p>
