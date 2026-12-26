@@ -217,10 +217,40 @@ def test_full_vs_delta_merge_pipeline_parity(tmp_path: Path) -> None:
     merged_idx = cast(dict[str, object], json.loads(merged_idx_path.read_text(encoding="utf-8")))
     assert full_idx["repos"] == merged_idx["repos"]
 
+    # Verify telemetry.json auto-evaluated all 6 hypotheses (H1-H6) with methodology.js keys
+    tel_path = merged_dir / "observatory_export" / "telemetry.json"
+    tel_payload = cast(dict[str, object], json.loads(tel_path.read_text(encoding="utf-8")))
+    hyps = cast(list[dict[str, object]], tel_payload["hypotheses"])
+    assert [h["id"] for h in hyps] == ["H1", "H2", "H3", "H4", "H5", "H6"]
+    expected_keys = {
+        "id",
+        "question",
+        "answer",
+        "verdict",
+        "effect_size",
+        "magnitude",
+        "method",
+        "metric_name",
+        "n_left",
+        "n_right",
+        "p_adj",
+        "h0",
+        "h1",
+    }
+    for h in hyps:
+        assert expected_keys.issubset(h.keys())
+
     # Standardized parity check passes on merged_dir
     total_meta, completed = verify_metadata_parity.verify_metadata_parity(merged_dir)
     assert total_meta == 2
     assert completed == 0
+
+    # Parity check must reject empty hypotheses in telemetry.json
+    bad_tel = dict(tel_payload)
+    bad_tel["hypotheses"] = []
+    _ = tel_path.write_text(json.dumps(bad_tel), encoding="utf-8")
+    with pytest.raises(ValueError, match="must have 6 items"):
+        _ = verify_metadata_parity.verify_metadata_parity(merged_dir)
 
 
 def test_verify_metadata_parity_catches_blank_and_missing_runs(tmp_path: Path) -> None:
@@ -252,6 +282,8 @@ def test_workflow_automation_and_20_shard_contracts() -> None:
     assert "shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]" in ingest_text
     assert "--num-shards 20" in ingest_text
     assert "verify_metadata_parity.py" in ingest_text
+    assert "evaluate_hypotheses.py" in ingest_text
+    assert ingest_text.index("evaluate_hypotheses.py") < ingest_text.index("export_observatory_json.py")
     assert "resume_run_id" in ingest_text
 
     zenodo_text = (wf_dir / "publish_zenodo.yml").read_text(encoding="utf-8")

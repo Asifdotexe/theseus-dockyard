@@ -107,6 +107,40 @@ def verify_metadata_parity(
         if bad_ui:
             raise ValueError(f"Observatory index metadata missing for repo(s): {bad_ui[:20]}")
 
+    telemetry_path = warehouse_dir / "observatory_export" / "telemetry.json"
+    if check_observatory and telemetry_path.exists():
+        tel_payload = cast(dict[str, object], json.loads(telemetry_path.read_text(encoding="utf-8")))
+        hyps = tel_payload.get("hypotheses")
+        expected_ids = ["H1", "H2", "H3", "H4", "H5", "H6"]
+        required_hyp_keys = (
+            "id",
+            "question",
+            "answer",
+            "verdict",
+            "effect_size",
+            "magnitude",
+            "method",
+            "metric_name",
+            "n_left",
+            "n_right",
+            "p_adj",
+            "h0",
+            "h1",
+        )
+        if not isinstance(hyps, list) or len(hyps) != len(expected_ids):
+            got = len(hyps) if isinstance(hyps, list) else type(hyps).__name__
+            raise ValueError(f"telemetry.json hypotheses must have 6 items (H1-H6), got {got}")
+        actual_ids: list[str] = []
+        for idx, item in enumerate(hyps):
+            if not isinstance(item, dict):
+                raise ValueError(f"telemetry.json hypotheses[{idx}] must be an object")
+            missing_keys = [k for k in required_hyp_keys if k not in item]
+            if missing_keys:
+                raise ValueError(f"telemetry.json hypotheses[{idx}] missing keys: {missing_keys}")
+            actual_ids.append(str(item.get("id", "")))
+        if actual_ids != expected_ids:
+            raise ValueError(f"telemetry.json hypotheses IDs mismatch: expected {expected_ids}, got {actual_ids}")
+
     return len(meta), completed_count
 
 

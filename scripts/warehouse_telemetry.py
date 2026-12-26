@@ -858,7 +858,9 @@ def load_hypotheses(warehouse_dir: Path) -> list[JsonDict]:
     """Load and normalize H1-H6 hypothesis test results from ``hypothesis_results.json``."""
     hyp_path = warehouse_dir / "hypothesis_results.json"
     if not hyp_path.exists():
-        return []
+        from scripts import evaluate_hypotheses
+
+        _ = evaluate_hypotheses.evaluate_hypotheses(warehouse_dir=warehouse_dir, output_path=hyp_path)
     raw = cast(JsonDict, json.loads(hyp_path.read_text(encoding="utf-8")))
     items = raw.get("hypotheses", [])
     if not isinstance(items, list):

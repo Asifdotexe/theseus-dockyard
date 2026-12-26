@@ -318,6 +318,7 @@ jobs:
           cp warehouse/delta/runs.db warehouse/runs.db
           uv run python scripts/audit_warehouse.py --report-out warehouse/audit_report.md --allow-partial
           uv run python scripts/analyze_entropy.py
+          uv run python scripts/evaluate_hypotheses.py --warehouse-dir warehouse --output-path warehouse/hypothesis_results.json
           uv run python scripts/export_observatory_json.py --warehouse-dir warehouse
           uv run python scripts/verify_metadata_parity.py --warehouse-dir warehouse --runs-db warehouse/delta/runs.db
 
