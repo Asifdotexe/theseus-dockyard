@@ -1,7 +1,7 @@
 {
   "hf_dataset_id": "AsifSayyed/theseus-warehouse",
   "zenodo_record_id": "25393776",
-  "updated_at": "2026-12-25T12:00:14.325309+00:00",
+  "updated_at": "2026-12-27T10:02:36.361140+00:00",
   "snapshots": [
     {
       "date": "2026-12-25",
@@ -11,6 +11,15 @@
       "zenodo_unique": 23,
       "zenodo_weekly_delta": 23,
       "combined_all_time": 149
+    },
+    {
+      "date": "2026-12-27",
+      "hf_30d": 197,
+      "hf_all_time": 197,
+      "zenodo_total": 25,
+      "zenodo_unique": 25,
+      "zenodo_weekly_delta": 2,
+      "combined_all_time": 222
     }
   ]
 }

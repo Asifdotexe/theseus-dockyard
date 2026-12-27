@@ -73,9 +73,9 @@
 
 | Source | Recent / 30d | Cumulative All-Time | Updated |
 | :--- | ---: | ---: | :--- |
-| Hugging Face (`theseus-warehouse`) | 126 | 126 | 2026-12-25 |
-| Zenodo (`25393776`) | 23 (wk Δ) | 23 | 2026-12-25 |
-| **Combined** | — | **149** | 2026-12-25 |
+| Hugging Face (`theseus-warehouse`) | 197 | 197 | 2026-12-27 |
+| Zenodo (`25393776`) | 2 (wk Δ) | 25 | 2026-12-27 |
+| **Combined** | — | **222** | 2026-12-27 |
 <!-- DOWNLOAD_STATS_END -->
 
 ---
