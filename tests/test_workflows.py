@@ -32,3 +32,15 @@ def test_ingest_workflow_is_fault_tolerant_on_partial_batch_failure() -> None:
     assert "$EXTRA_ARGS || true" in text
     assert "0 repositories completed in delta blame batch" in text
     assert "build_corpus.write_outputs(pathlib.Path('warehouse/delta')" in text
+
+
+def test_update_downloads_targets_are_not_gitignored() -> None:
+    """Files committed by update_downloads.yml must not be ignored by .gitignore."""
+    import subprocess
+
+    for paths, expected_rc in (
+        (["data/download_stats.json", "docs/downloads_light.svg", "docs/downloads_dark.svg", "README.md"], 1),
+        (["data/theseus-dockyard"], 0),
+    ):
+        res = subprocess.run(["git", "check-ignore", "--", *paths], capture_output=True, text=True, check=False)
+        assert res.returncode == expected_rc, res.stdout.strip()
