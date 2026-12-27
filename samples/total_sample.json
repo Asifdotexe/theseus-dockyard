@@ -1,8 +1,8 @@
 {
   "total_sample_id": "total_sample_additions",
-  "updated_at": "2026-12-25T12:56:13.289949+00:00",
+  "updated_at": "2026-12-27T06:39:26.370290+00:00",
   "total_repos": 11,
-  "total_sample_sha256": "0d584871bd8a0f471c39b5f9fd293f0ffe8c96fff4e3c3e4a639f835d4d00517",
+  "total_sample_sha256": "a58ac0e743b1780fcf1d9a9375ebb73dc203b3b6371319cce1fc166239f49747",
   "strata_counts": {
     "typescript_js:2023_2026": 1,
     "python:2023_2026": 5,
@@ -318,6 +318,30 @@
       "latest_release_at": "2024-01-25T13:21:20Z",
       "description": "Statistical data visualization in Python",
       "collected_at": "2026-12-25T12:56:12.878894+00:00"
+    },
+    {
+      "repo_id": "microsoft/LLMLingua",
+      "url": "https://github.com/microsoft/LLMLingua",
+      "default_branch": "main",
+      "spdx_id": "MIT",
+      "license_name": "MIT License",
+      "primary_language": "Python",
+      "era_cohort": "2023_2026",
+      "stratum_language": "python",
+      "created_at": "2023-07-07T06:26:00Z",
+      "pushed_at": "2026-11-30T16:45:51Z",
+      "stargazer_count": 7156,
+      "fork_count": 486,
+      "watchers_count": 39,
+      "is_fork": false,
+      "is_archived": false,
+      "is_mirror": false,
+      "disk_usage_kb": 4063,
+      "topics": [],
+      "latest_release_tag": "v0.2.2",
+      "latest_release_at": "2024-04-09T08:19:16Z",
+      "description": "[EMNLP'23, ACL'24] To speed up LLMs' inference and enhance LLM's perceive of key information, compress the prompt and KV-Cache, which achieves up to 20x compression with minimal performance loss. ",
+      "collected_at": "2026-12-27T06:39:25.775060+00:00"
     }
   ]
 }
